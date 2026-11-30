@@ -1,0 +1,61 @@
+name: Approved FY2013 KOSDAQ NCAV campaign
+on:
+  workflow_dispatch:
+  schedule:
+    # UTC 15:10 is 00:10 KST the following date. The exact year and approved
+    # end time are enforced by both the preflight and collection code.
+    - cron: '10 15 30 11 *'
+    - cron: '10 15 1-6 12 *'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: super-value-fast-pit-backfill
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      collect: ${{ steps.window.outputs.collect }}
+    steps:
+      - name: Check approved KST window
+        id: window
+        run: |
+          python3 - <<'PY'
+          import datetime, os
+          now = datetime.datetime.now(datetime.timezone.utc)
+          start = datetime.datetime.fromisoformat('2026-11-30T21:07:16+09:00')
+          end = datetime.datetime.fromisoformat('2026-12-07T21:07:15+09:00')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              print('collect=' + str(start <= now <= end).lower(), file=f)
+          PY
+  collect:
+    needs: preflight
+    if: needs.preflight.outputs.collect == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore existing pinned runtime
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python scripts/restore_pinned_financial_kit.py --output "$RUNNER_TEMP/fixed"
+          python "$RUNNER_TEMP/fixed/kit-parts/bootstrap_quant.py" --parts-dir "$RUNNER_TEMP/fixed/kit-parts" --destination "$RUNNER_TEMP/fixed/runtime"
+          "$RUNNER_TEMP/fixed/runtime/.venv/bin/python" -I "$RUNNER_TEMP/fixed/runtime/scripts/sandbox_runtime.py" verify
+      - name: Run sequential bounded slices and publish aggregate counts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          B_PRIVATE_BACKUP_TOKEN: ${{ secrets.B_PRIVATE_BACKUP_TOKEN }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: |
+          umask 077
+          "$RUNNER_TEMP/fixed/runtime/.venv/bin/python" -I -c 'import runpy,sys;sys.path[:0]=[".","scripts"];runpy.run_path("scripts/ncav_fy2013_campaign.py",run_name="__main__")' --root "$RUNNER_TEMP/ncav-fy2013-private"
+      # No private source bytes in artifacts, logs, caches or releases.
