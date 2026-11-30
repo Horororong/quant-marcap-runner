@@ -37,7 +37,7 @@ def validate_envelope(envelope, expected):
     return p
 
 class Journal:
-    def __init__(self, api, module, root, plan_hash):
+    def __init__(self, api, module, root, plan_hash, *, envelope_validator=validate_envelope):
         self.api,self.m,self.root=api,module,Path(root)
         self.root.mkdir(parents=True,exist_ok=True,mode=0o700)
         self.root.chmod(0o700)
@@ -50,7 +50,7 @@ class Journal:
         self.outer=json.loads(b)
         envelope=self.outer.get('prepared_ncav_plans',{}).get(plan_hash)
         if not envelope:raise PermissionError('PRIVATE_APPROVED_PLAN_NOT_INSTALLED')
-        self.plan=validate_envelope(envelope,plan_hash)
+        self.plan=envelope_validator(envelope,plan_hash)
         self.followups=envelope.get('reviewed_followups',[])
         self.holding_review=envelope.get('holding_review')
         if len(self.followups)>self.plan.get('max_reviewed_followups',0):raise ValueError('FOLLOWUP_CAP')

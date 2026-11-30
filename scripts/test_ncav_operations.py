@@ -177,4 +177,51 @@ class Operations(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'RECEIPT_MISMATCH'):
             classify_response(request, buffer.getvalue())
 
+
+class CampaignLimits(unittest.TestCase):
+    def setUp(self):
+        import ncav_fy2013_campaign as c
+        self.c = c
+        self.now = datetime.fromisoformat('2026-11-30T22:00:00+09:00')
+        self.tasks = [dict(endpoint='document.xml', receipt=f'20140328{i:06d}',
+                           corp_code='00000001', legacy_fy_backfill=True) for i in range(80)]
+        self.plan = dict(grant_id=c.GRANT, campaign='FY2013_KOSDAQ_ANNUAL', scope='arithmetic_coverage',
+                         tasks=self.tasks, valid_from=c.START, valid_until=c.END, classification='RESEARCH_ONLY',
+                         financial_publication='HOLD', max_http=80, max_runs=84, max_http_per_run=40,
+                         retries=0, seconds_per_execution=600, max_reviewed_followups=0,
+                         pilot_fingerprint=c.PILOT_SHA)
+        self.pilot = {'runs':[dict(day=self.now.isoformat(), http=40, status='NORMAL_EXIT')]}
+
+    def test_exact_scope_and_time(self):
+        p = self.plan
+        e = dict(approved=True, plan=p)
+        self.assertEqual(self.c.validate_campaign(e, fingerprint(p)), p)
+        for changed in (dict(p, retries=1), dict(p, valid_until='2027-01-01T00:00:00+09:00'),
+                        dict(p, grant_id='ncav-other')):
+            with self.assertRaisesRegex(RuntimeError, 'CAMPAIGN_'):
+                self.c.validate_campaign(dict(e, plan=changed), fingerprint(changed))
+        self.assertTrue(self.c.inside_window(self.now))
+        self.assertFalse(self.c.inside_window(datetime.fromisoformat('2026-12-07T21:07:16+09:00')))
+
+    def test_same_day_seed_and_limits(self):
+        p, c = self.plan, self.c
+        first = {key(t):dict(status='STORED') for t in self.tasks[:39]}
+        self.assertEqual(c.run_limit(p, self.pilot, dict(tasks=first), self.now), 1)
+        first[key(self.tasks[39])] = dict(status='NO_DATA')
+        blank = {'tasks':first}
+        self.assertEqual(c.run_limit(p, self.pilot, blank, self.now), 40)
+        complete = dict(blank, runs=[dict(day=self.now.isoformat(), http=40, status='CHECKPOINT_HTTP')]*11)
+        self.assertEqual(c.run_limit(p, self.pilot, complete, self.now), 0)
+        tomorrow = datetime.fromisoformat('2026-12-01T00:10:00+09:00')
+        self.assertEqual(c.run_limit(p, self.pilot, complete, tomorrow), 40)
+
+    def test_failed_slice_and_secondary_ceiling(self):
+        c = self.c
+        failed = dict(runs=[dict(day=self.now.isoformat(), http=1, status='STOP_FAILURE')])
+        with self.assertRaisesRegex(RuntimeError, 'CAMPAIGN_PRIOR_RUN_HELD'):
+            c.run_limit(self.plan, self.pilot, failed, self.now)
+        from datetime import timedelta
+        self.assertFalse(c.guard_hour([self.now-timedelta(minutes=m) for m in (0, 30, 69)], self.now))
+        self.assertTrue(c.guard_hour([self.now-timedelta(minutes=m) for m in (0, 30, 70)], self.now))
+
 if __name__=='__main__':unittest.main()
