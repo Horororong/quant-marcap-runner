@@ -1,11 +1,11 @@
 """Local boundary tests only: neither external credentials nor source requests."""
-import base64, copy, gzip, json, os, tempfile, unittest
+import base64, copy, gzip, io, json, os, tempfile, unittest, zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from ncav_actions_bridge import Journal, validate_envelope
-from ncav_collection_queue import run, fingerprint, key
+from ncav_collection_queue import classify_response, run, fingerprint, key
 from ncav_official_requests import validate, classify
 
 def task(page='1'):
@@ -132,5 +132,49 @@ class Operations(unittest.TestCase):
         self.p['tasks']=[t];self.store=FakeStore(self.p);name='test/raw/'+h+'.bin.gz';self.store.files[name]=gzip.compress(body);self.store.versions[name]='1'
         j=self.journal();j.verify_requests();j.plan['tasks'][0]['request']['params']['offset']='101'
         with self.assertRaisesRegex(ValueError,'NODE_NOT_IN'):j.verify_requests()
+
+    def test_legacy_fy_no_document_is_terminal_and_next_receipt_resumes(self):
+        receipts = ['20150331000001', '20150331000002']
+        self.p.update(scope='arithmetic_coverage', tasks=[
+            dict(endpoint='document.xml', receipt=receipt, legacy_fy_backfill=True)
+            for receipt in receipts
+        ])
+        self.store = FakeStore(self.p)
+        j = self.journal()
+        missing = b'<result><status>014</status><message>File missing</message></result>'
+        calls = []
+
+        def source(request):
+            receipt = request['receipt']
+            calls.append(receipt)
+            if receipt == receipts[0]:
+                return classify_response(request, missing)
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, 'w') as document:
+                document.writestr(receipt + '.xml', '<DOCUMENT/>')
+            return classify_response(request, archive.getvalue())
+
+        with patch.dict(os.environ, {'GITHUB_RUN_ID':'321'}):
+            first = run(self.p, j.root, approved=True, transport=source,
+                acquire_shared_day=lambda *args: None, mirror=j.mirror, preserve=j.preserve,
+                max_http=1, now=datetime(2026, 11, 13, tzinfo=timezone.utc))
+        self.assertEqual(first['http'], 1)
+        self.assertEqual(first['status'], 'CHECKPOINT_HTTP')
+        fresh = self.journal('fresh-day')
+        self.assertEqual(self.execute(fresh, source)['http'], 1)
+        self.assertEqual(calls, receipts)
+        state = json.loads((fresh.root / 'ledger.json').read_text())
+        self.assertEqual([state['tasks'][key(task)]['status'] for task in self.p['tasks']],
+                         ['NO_DATA', 'STORED'])
+
+    def test_legacy_fy_blocks_service_error_and_wrong_zip(self):
+        request = dict(endpoint='document.xml', receipt='20150331000001', legacy_fy_backfill=True)
+        with self.assertRaisesRegex(ValueError, 'UNEXPECTED_RESPONSE'):
+            classify_response(request, b'<result><status>020</status></result>')
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, 'w') as body:
+            body.writestr('20150331000002.xml', '<DOCUMENT/>')
+        with self.assertRaisesRegex(ValueError, 'RECEIPT_MISMATCH'):
+            classify_response(request, buffer.getvalue())
 
 if __name__=='__main__':unittest.main()
