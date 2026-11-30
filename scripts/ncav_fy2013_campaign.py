@@ -60,7 +60,9 @@ def validate_campaign(envelope, expected):
     require((p.get("valid_from"), p.get("valid_until"), p.get("classification"),
              p.get("financial_publication")) == (START, END, "RESEARCH_ONLY", "HOLD"), "CAMPAIGN_WINDOW_QUALITY")
     tasks = p["tasks"]
-    require(40 <= len(tasks) <= TOTAL - PER_RUN
+    pilot_used = p.get("pilot_used_http", 0)
+    require(type(pilot_used) is int and 0 < pilot_used <= PER_RUN, "CAMPAIGN_PILOT_USAGE")
+    require(SEED - pilot_used <= len(tasks) <= TOTAL - pilot_used
             and all(valid_task(t) for t in tasks)
             and len({key(t) for t in tasks}) == len(tasks), "CAMPAIGN_RECEIPT_SET")
     require((p.get("max_http"), p.get("max_runs"), p.get("max_http_per_run"), p.get("retries"),
@@ -78,13 +80,16 @@ def seed_pilot(journal):
     pilot = journal.outer["prepared_ncav_plans"][p["pilot_fingerprint"]]["plan"]
     tasks = pilot["tasks"]
     require(fingerprint(pilot) == p["pilot_fingerprint"] and pilot["grant_id"] == PILOT
-            and len(tasks) == PER_RUN and all(valid_task(t) for t in tasks)
-            and set(map(key, tasks)).isdisjoint(map(key, p["tasks"])), "CAMPAIGN_PILOT_BINDING")
+            and len(tasks) == PER_RUN and all(valid_task(t) for t in tasks), "CAMPAIGN_PILOT_BINDING")
     state = journal.outer["additional_finite_grants"].get(PILOT, {}).get("queue_state", {})
-    require(state.get("plan_hash") == p["pilot_fingerprint"] and state.get("used_http") == PER_RUN
-            and len(state.get("runs", [])) == 1 and state["runs"][0]["status"] == "NORMAL_EXIT"
-            and all(s in ACCEPTED for s in statuses(state, tasks)), "CAMPAIGN_PILOT_NOT_CLEAN")
-    return tasks, state
+    used = p["pilot_used_http"]
+    require(state.get("plan_hash") == p["pilot_fingerprint"] and state.get("used_http") == used
+            and len(state.get("runs", [])) == 1 and state["runs"][0]["status"] in {"NORMAL_EXIT", "CHECKPOINT_TIME"}
+            and all(s in ACCEPTED for s in statuses(state, tasks[:used]))
+            and all(s is None for s in statuses(state, tasks[used:])), "CAMPAIGN_PILOT_NOT_CLEAN")
+    require(set(map(key, tasks[:used])).isdisjoint(map(key, p["tasks"]))
+            and p["tasks"][:PER_RUN-used] == tasks[used:], "CAMPAIGN_PILOT_NEXT_RECEIPT")
+    return tasks[:used], state
 
 def run_limit(plan, pilot, current, now):
     combined = [*pilot["runs"], *current.get("runs", [])]
@@ -96,9 +101,9 @@ def run_limit(plan, pilot, current, now):
         raise Stop("CAMPAIGN_PRIOR_RUN_HELD")
     approved = plan["tasks"]
     remaining = sum(s is None for s in statuses(current, approved))
-    # The first forty in this grant finish the gated tranche of eighty.
+    # The carried remainder finishes the gated tranche of eighty.
     # Only normal verified terminal states open the additional tranche.
-    seed_remaining = statuses(current, approved[:SEED - PER_RUN])
+    seed_remaining = statuses(current, approved[:SEED - plan["pilot_used_http"]])
     if not all(s in ACCEPTED for s in seed_remaining):
         require(all(s is None or s in ACCEPTED for s in seed_remaining), "CAMPAIGN_SEED_HELD")
         remaining = sum(s is None for s in seed_remaining)

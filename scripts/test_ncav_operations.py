@@ -189,7 +189,7 @@ class CampaignLimits(unittest.TestCase):
                          tasks=self.tasks, valid_from=c.START, valid_until=c.END, classification='RESEARCH_ONLY',
                          financial_publication='HOLD', max_http=80, max_runs=84, max_http_per_run=40,
                          retries=0, seconds_per_execution=600, max_reviewed_followups=0,
-                         pilot_fingerprint=c.PILOT_SHA)
+                         pilot_fingerprint=c.PILOT_SHA, pilot_used_http=40)
         self.pilot = {'runs':[dict(day=self.now.isoformat(), http=40, status='NORMAL_EXIT')]}
 
     def test_exact_scope_and_time(self):
@@ -214,6 +214,13 @@ class CampaignLimits(unittest.TestCase):
         self.assertEqual(c.run_limit(p, self.pilot, complete, self.now), 0)
         tomorrow = datetime.fromisoformat('2026-12-01T00:10:00+09:00')
         self.assertEqual(c.run_limit(p, self.pilot, complete, tomorrow), 40)
+
+    def test_clean_partial_checkpoint_does_not_open_extra_scope(self):
+        p, c = dict(self.plan, pilot_used_http=35), self.c
+        queued = {key(t):dict(status='STORED') for t in self.tasks[:40]}
+        self.assertEqual(c.run_limit(p, self.pilot, dict(tasks=queued), self.now), 5)
+        queued.update({key(t):dict(status='STORED') for t in self.tasks[40:45]})
+        self.assertEqual(c.run_limit(p, self.pilot, dict(tasks=queued), self.now), 35)
 
     def test_failed_slice_and_secondary_ceiling(self):
         c = self.c
