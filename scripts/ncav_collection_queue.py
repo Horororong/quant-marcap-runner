@@ -104,9 +104,46 @@ def run(plan,destination,*,approved,transport,acquire_shared_day,seconds=600,max
         runrow['remaining_unrequested']=sum(k not in state['tasks']for k in tasks);checkpoint()
         return dict(status=runrow['status'],http=runrow['http'],total_http=state['used_http'],remaining_unrequested=runrow['remaining_unrequested'])
 
+def classify_legacy_annual_document(task, body):
+    """An official missing file is terminal for this receipt, not for its batch."""
+    import io
+    import re
+    import zipfile
+    from xml.etree import ElementTree
+
+    receipt = task['receipt']
+    if not re.fullmatch(r'\d{14}', receipt):
+        raise ValueError('LEGACY_DOCUMENT_RECEIPT')
+    if not zipfile.is_zipfile(io.BytesIO(body)):
+        if len(body) <= 4096 and b'<!' not in body:
+            try:
+                response = ElementTree.fromstring(body)
+            except ElementTree.ParseError:
+                response = None
+            if (response is not None and response.tag == 'result'
+                    and response.findtext('status') == '014'
+                    and all(child.tag in {'status', 'message'} for child in response)):
+                return dict(status='NO_DATA', body=body, metadata={'dart_status':'014'})
+        raise ValueError('LEGACY_DOCUMENT_UNEXPECTED_RESPONSE')
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        members = archive.infolist()
+        if sum(member.file_size for member in members) > 128 * 1024 * 1024:
+            raise ValueError('LEGACY_DOCUMENT_ARCHIVE_SIZE')
+        if any(Path(member.filename).is_absolute() or '..' in Path(member.filename).parts
+               for member in members):
+            raise ValueError('LEGACY_DOCUMENT_UNSAFE_MEMBER')
+        if not any(Path(member.filename).name == receipt + '.xml' for member in members):
+            raise ValueError('LEGACY_DOCUMENT_RECEIPT_MISMATCH')
+        if archive.testzip() is not None:
+            raise ValueError('LEGACY_DOCUMENT_CRC')
+    return dict(status='STORED', body=body)
+
+
 def classify_response(task,body):
     """HTTP200 alone is never data success; raw bytes stay in private storage."""
     if task['endpoint']=='document.xml':
+        if task.get('legacy_fy_backfill') is True:
+            return classify_legacy_annual_document(task, body)
         import zipfile,io
         with zipfile.ZipFile(io.BytesIO(body))as archive:
             if archive.testzip()or not any(n.lower().endswith(('.xml','.html'))for n in archive.namelist()):raise ValueError('Invalid document ZIP')
