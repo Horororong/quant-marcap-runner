@@ -26,7 +26,7 @@ SOURCE = "https://opendart.fss.or.kr/cmm/downloadFnlttZip.do"
 MAX_ZIP = 32 * 1024 * 1024
 MAX_EXPANDED = 256 * 1024 * 1024
 MAX_BACKUP_KB = 950_000
-PILOT = ("2015", "FY", "CE")
+PILOT = ("2015", "FY", "PL")
 BRANCH = "refs/heads/ops/dart-financial-bulk-pilot"
 PIT = False
 
@@ -61,6 +61,19 @@ def download(filename, jar):
         length = res.headers.get("Content-Length")
         require(length is None or length.isdecimal() and int(length) <= MAX_ZIP, "OFFICIAL_ZIP_SIZE_LIMIT")
         payload = res.read(MAX_ZIP + 1)
+        if not payload.startswith(b"PK"):
+            media = res.headers.get_content_type()
+            text = payload[:128000].decode(res.headers.get_content_charset() or "utf-8", errors="replace").lower()
+            signals = {
+                "MAINTENANCE": ("서비스 일시 중지", "시스템 점검"),
+                "AUTH_REQUIRED": ("로그인이 필요한", "로그인 후", "로그인 해", "login required"),
+                "ACCESS_RESTRICTED": ("잘못된 접근", "접근이 제한", "접근할 수 없", "access denied", "forbidden"),
+                "FILE_UNAVAILABLE": ("파일이 존재하지", "파일을 찾을 수 없", "file not found"),
+                "SERVER_ERROR": ("요청을 처리하는 중", "오류가 발생", "internal server error"),
+            }
+            label = next((tag for tag, clues in signals.items() if any(clue in text for clue in clues)), "UNCLASSIFIED")
+            print(json.dumps({"official_file_http_status": res.status, "format": media if media in {"text/html", "text/plain", "application/json", "application/zip", "application/octet-stream"} else "OTHER",
+                              "response_class": label, "bytes": len(payload)}, sort_keys=True), flush=True)
     require(len(payload) <= MAX_ZIP and payload.startswith(b"PK"), "OFFICIAL_RESPONSE_NOT_ZIP")
     return payload
 
