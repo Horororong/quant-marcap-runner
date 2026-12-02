@@ -1,0 +1,18 @@
+name: Verify the official financial archive form
+on:
+  push:
+    branches: [ops/dart-financial-bulk-pilot]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    if: github.repository == 'Horororong/quant-marcap-runner' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Read current official form
+        run: python3 scripts/probe_financial_bulk_form.py
