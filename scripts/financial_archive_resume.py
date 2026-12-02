@@ -3,12 +3,14 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import base64
 import gzip
+import itertools
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
 import time
+import zipfile
 
 import bounded_official_github as gh
 from bounded_official_evidence import Stop, raw, sha
@@ -21,7 +23,9 @@ from ncav_fy2013_campaign import GRANT, PILOT, remaining_api
 ROOT = "financial-archive-stage-v1/"
 TIME_LIMIT = 600
 # Independent lanes let the older retained originals and modern shards advance together.
-SLICE = {"retained_native": 24, "full_history": 8, "recent_batches": 4, "retained_ofs": 24}
+SLICE = {"retained_native": 96, "full_history": 32, "recent_batches": 12, "retained_ofs": 32}
+CHECKPOINT_INPUTS = 32
+MAX_DELTA_BYTES = 18 * 1024 * 1024
 LEGACY_INDEX = "data/financials/legacy_2000_2014/"
 MODERN = "data/financials/"
 
@@ -109,6 +113,45 @@ def stage_one(kind, entry, root, listings, filings, public, private, head):
     return result, (read_seconds, time.monotonic() - began)
 
 
+def interleave(pending):
+    lanes = [iter(pending[kind][:limit]) for kind, limit in SLICE.items()]
+    for row in itertools.zip_longest(*lanes):
+        yield from ((kind, item) for kind, item in zip(SLICE, row) if item is not None)
+
+
+def checkpoint(store, private, ledger, items, metrics):
+    packed = gzip.compress(raw({"parser": stage.PARSER, "pit_eligible": False, "inputs": items}), mtime=0)
+    if len(packed) > MAX_DELTA_BYTES and len(items) > 1:
+        middle = len(items) // 2
+        checkpoint(store, private, ledger, items[:middle], metrics)
+        checkpoint(store, private, ledger, items[middle:], metrics)
+        return
+    require(len(packed) <= MAX_DELTA_BYTES, "PRIVATE_DELTA_SIZE_LIMIT")
+    started_save = time.monotonic()
+    delta = sha(packed)
+    where = gh.PREFIX + ROOT + "runs/" + delta + ".json.gz"
+    try:
+        prior, _ = gh.content(private, gh.PRIVATE, where, gh.BRANCH)
+    except gh.Missing:
+        store.put(where, packed)
+    else:
+        require(sha(prior) == delta, "PRIVATE_DELTA_READBACK")
+    for item in items:
+        kind = item["kind"]
+        digest = item["source"]["id"]
+        ledger["tasks"][kind+":"+digest] = {"status": item["status"], "delta_sha256": delta}
+    store.save(ledger)
+    for item in items:
+        kind = item["kind"]
+        metrics["unprocessed_retained_inputs"][kind] -= 1
+        metrics["retained_inputs_processed"][kind] += 1
+        metrics["retained_parse_result"][item["status"]] += 1
+        metrics["candidate_table_count"] += len(item.get("candidate_tables", ()))
+        metrics["disclosed_rows_indexed"] += sum(row[-1] for row in item.get("report_rows", ()))
+    metrics["private_save_seconds"] += time.monotonic() - started_save
+    metrics["committed_checkpoints"] += 1
+
+
 def run(public, private, head, began, metrics):
     store = PrivateStore(private)
     store.path = gh.PREFIX + ROOT + "ledger.json"
@@ -121,7 +164,8 @@ def run(public, private, head, began, metrics):
     metrics["unprocessed_retained_inputs"] = {kind: len(value) for kind, value in pending.items()}
     if not any(pending.values()):
         return "CAUGHT_UP_WITH_RETAINED_INPUTS"
-    require(remaining_api(private.token) >= 150, "PRIVATE_API_QUOTA")
+    todo = list(interleave(pending))
+    require(remaining_api(private.token) >= 4 * len(todo) + 100, "PRIVATE_API_QUOTA")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         older = root / LEGACY_INDEX
@@ -130,7 +174,6 @@ def run(public, private, head, began, metrics):
             body, _ = gh.content(public, gh.PUBLIC, LEGACY_INDEX + filename, head)
             (older / filename).write_bytes(body)
         listings, filings = stage.filing_index(root)
-        todo = [(kind, e) for kind, items in pending.items() for e in items[:SLICE[kind]]]
         finished = []
         with ThreadPoolExecutor(max_workers=2) as pool:
             for base in range(0, len(todo), 2):
@@ -141,44 +184,28 @@ def run(public, private, head, began, metrics):
                 for (kind, e), future in zip(pair, futures):
                     try:
                         item, (read, parse) = future.result()
-                    except (ValueError, IndexError, UnicodeError, OSError) as exc:
+                    except (ValueError, IndexError, UnicodeError, OSError, zipfile.BadZipFile) as exc:
                         item = {"kind": kind, "source": e, "status": "PARSE_FAILURE_" + type(exc).__name__}
                     else:
                         metrics["input_read_seconds_sum"] += read
                         metrics["parse_seconds_sum"] += parse
                     finished.append(item)
-        if not finished:
-            return "CHECKPOINT_BEFORE_PARSE"
-        output = gzip.compress(raw({"parser": stage.PARSER, "pit_eligible": False, "inputs": finished}), mtime=0)
-        require(len(output) <= 18 * 1024 * 1024, "PRIVATE_DELTA_SIZE_LIMIT")
-        started_save = time.monotonic()
-        delta = sha(output)
-        where = gh.PREFIX + ROOT + "runs/" + delta + ".json.gz"
-        try:
-            prior, _ = gh.content(private, gh.PRIVATE, where, gh.BRANCH)
-        except gh.Missing:
-            store.put(where, output)
-        else:
-            require(sha(prior) == delta, "PRIVATE_DELTA_READBACK")
-        for item in finished:
-            kind = item["kind"]
-            digest = item["source"]["id"]
-            recorded[kind+":"+digest] = {"status": item["status"], "delta_sha256": delta}
-            metrics["unprocessed_retained_inputs"][kind] -= 1
-        store.save(ledger)
-        metrics["retained_inputs_processed"] = dict(Counter(item["kind"] for item in finished))
-        metrics["retained_parse_result"] = dict(Counter(item["status"] for item in finished))
-        metrics["private_save_seconds"] = round(time.monotonic() - started_save, 2)
-        metrics["candidate_table_count"] = sum(len(item.get("candidate_tables", ())) for item in finished)
-        metrics["disclosed_rows_indexed"] = sum(sum(row[-1] for row in item.get("report_rows", ())) for item in finished)
-    return "CHECKPOINT_SAVED"
+                if len(finished) >= CHECKPOINT_INPUTS:
+                    checkpoint(store, private, ledger, finished, metrics)
+                    finished = []
+        if finished:
+            checkpoint(store, private, ledger, finished, metrics)
+    return "CHECKPOINT_SAVED" if metrics["committed_checkpoints"] else "CHECKPOINT_BEFORE_PARSE"
 
 
 def main():
     os.umask(0o077)
     began = time.monotonic()
     metrics = {"dart_http": 0, "bulk_http": 0, "new_pit_eligible": 0, "financial_publication": "HOLD",
-               "input_read_seconds_sum": 0.0, "parse_seconds_sum": 0.0, "stage": "PREFLIGHT"}
+               "input_read_seconds_sum": 0.0, "parse_seconds_sum": 0.0, "stage": "PREFLIGHT",
+               "private_save_seconds": 0.0, "committed_checkpoints": 0,
+               "retained_inputs_processed": Counter(), "retained_parse_result": Counter(),
+               "candidate_table_count": 0, "disclosed_rows_indexed": 0}
     try:
         require(os.environ.get("GITHUB_REPOSITORY") == gh.PUBLIC
                 and os.environ.get("GITHUB_REF") == "refs/heads/main"

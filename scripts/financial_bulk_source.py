@@ -1,10 +1,16 @@
 """Verify the official OpenDART bulk catalogue before admitting packages."""
 from html.parser import HTMLParser
+from http.cookiejar import CookieJar
 import json
 import re
-from urllib import parse, request
+from urllib import error, parse, request
 
 CATALOGUE = "https://opendart.fss.or.kr/disclosureinfo/fnltt/dwld/main.do"
+CATALOGUE_LIST = "https://opendart.fss.or.kr/disclosureinfo/fnltt/dwld/list.do"
+
+
+class BulkMaintenance(ValueError):
+    pass
 
 
 class Catalogue(HTMLParser):
@@ -40,17 +46,17 @@ class OfficialRedirect(request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = parse.urlsplit(newurl)
-        print(json.dumps({"official_redirect": code, "same_origin": target.netloc == "opendart.fss.or.kr",
-                          "path": target.path if re.fullmatch(r"/[a-zA-Z0-9_./-]*", target.path) else None}), flush=True)
+        if target.scheme == "https" and target.netloc == "opendart.fss.or.kr" and target.path == "/notice.jsp":
+            raise BulkMaintenance("OFFICIAL_BULK_MAINTENANCE")
         self.count += 1
         if self.count > 1 or target.scheme != "https" or target.netloc != "opendart.fss.or.kr" or not target.path.startswith("/disclosureinfo/fnltt/dwld/"):
             raise ValueError("OFFICIAL_CATALOGUE_REDIRECT_OUTSIDE_SCOPE")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def catalogue_page():
-    req = request.Request(CATALOGUE, headers={"Accept": "text/html", "User-Agent": "quant-marcap-runner/financial-archive"})
-    with request.build_opener(OfficialRedirect()).open(req, timeout=30) as resp:
+def catalogue_page(url, opener):
+    req = request.Request(url, headers={"Accept": "text/html", "User-Agent": "quant-marcap-runner/financial-archive"})
+    with opener.open(req, timeout=25) as resp:
         b = resp.read(3 * 1024 * 1024 + 1)
         if len(b) > 3 * 1024 * 1024 or resp.status != 200:
             raise ValueError("CATALOGUE_LIMIT_OR_STATUS")
@@ -58,12 +64,33 @@ def catalogue_page():
     result = Catalogue()
     result.feed(text)
     result.close()
-    if "일괄다운로드" not in text and "일괄 다운로드" not in text:
+    if not any(value in text for value in ("일괄다운로드", "일괄 다운로드", "검색결과 테이블")):
         raise ValueError("OFFICIAL_CATALOGUE_SIGNATURE")
     return result
 
 
+def main():
+    redirects = OfficialRedirect()
+    opener = request.build_opener(redirects, request.HTTPCookieProcessor(CookieJar()))
+    started = 1
+    result = {"official_packages_downloaded": 0}
+    try:
+        page = catalogue_page(CATALOGUE, opener)
+        started += 1
+        listed = catalogue_page(CATALOGUE_LIST, opener)
+    except BulkMaintenance:
+        result["bulk_status"] = "OFFICIAL_BULK_MAINTENANCE"
+    except error.HTTPError as exc:
+        result["bulk_status"] = "OFFICIAL_BULK_HTTP_" + str(exc.code)
+    except (ValueError, OSError):
+        result["bulk_status"] = "OFFICIAL_BULK_ACCESS_UNVERIFIED"
+    else:
+        result["bulk_status"] = "OFFICIAL_CATALOGUE_READ"
+        result["routes"] = sorted(page.routes | page.links | listed.routes | listed.links)
+        result["report_buttons"] = sorted(listed.period_scripts)[:14]
+    result["bulk_catalogue_requests_started"] = started + redirects.count
+    print(json.dumps(result, sort_keys=True))
+
+
 if __name__ == "__main__":
-    page = catalogue_page()
-    print(json.dumps({"status":"OFFICIAL_CATALOGUE_READ", "http":1, "forms":sorted(page.forms),
-                      "routes":sorted(page.routes | page.links), "report_buttons":sorted(page.period_scripts)[:14]}))
+    main()
