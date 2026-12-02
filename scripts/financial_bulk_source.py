@@ -2,9 +2,7 @@
 from html.parser import HTMLParser
 import json
 import re
-from urllib import request
-
-from bounded_official_evidence import NoRedirect
+from urllib import parse, request
 
 CATALOGUE = "https://opendart.fss.or.kr/disclosureinfo/fnltt/dwld/main.do"
 
@@ -36,9 +34,23 @@ class Catalogue(HTMLParser):
         self.routes.update(re.findall(r"""["'](/[A-Za-z0-9_/-]*(?:fnltt|download)[A-Za-z0-9_/-]*\.do)["']""", text))
 
 
+class OfficialRedirect(request.HTTPRedirectHandler):
+    def __init__(self):
+        self.count = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = parse.urlsplit(newurl)
+        print(json.dumps({"official_redirect": code, "same_origin": target.netloc == "opendart.fss.or.kr",
+                          "path": target.path if re.fullmatch(r"/[a-zA-Z0-9_./-]*", target.path) else None}), flush=True)
+        self.count += 1
+        if self.count > 1 or target.scheme != "https" or target.netloc != "opendart.fss.or.kr" or not target.path.startswith("/disclosureinfo/fnltt/dwld/"):
+            raise ValueError("OFFICIAL_CATALOGUE_REDIRECT_OUTSIDE_SCOPE")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def catalogue_page():
     req = request.Request(CATALOGUE, headers={"Accept": "text/html", "User-Agent": "quant-marcap-runner/financial-archive"})
-    with request.build_opener(NoRedirect()).open(req, timeout=30) as resp:
+    with request.build_opener(OfficialRedirect()).open(req, timeout=30) as resp:
         b = resp.read(3 * 1024 * 1024 + 1)
         if len(b) > 3 * 1024 * 1024 or resp.status != 200:
             raise ValueError("CATALOGUE_LIMIT_OR_STATUS")
