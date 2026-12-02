@@ -2,10 +2,12 @@ import gzip
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import financial_archive_stage as stage
-from financial_bulk_source import Catalogue
+import financial_archive_resume as resume
+from financial_bulk_source import BulkMaintenance, Catalogue, OfficialRedirect
 
 
 class ArchiveTests(unittest.TestCase):
@@ -53,6 +55,28 @@ class ArchiveTests(unittest.TestCase):
         parser = Catalogue()
         parser.feed('<a onclick="fileDown(\'2026\', \'Q1\')">파일</a>')
         self.assertIn(("fileDown", ("2026", "Q1")), parser.period_scripts)
+
+    def test_catalogue_stops_at_maintenance_notice(self):
+        with self.assertRaises(BulkMaintenance):
+            OfficialRedirect().redirect_request(None, None, 302, "", None, "https://opendart.fss.or.kr/notice.jsp")
+
+    def test_lanes_interleave_within_their_own_limits(self):
+        with patch.dict(resume.SLICE, {kind: 1 for kind in resume.SLICE}):
+            pending = {kind: [{"id": "first"}, {"id": "next"}] for kind in resume.SLICE}
+            self.assertEqual(list(resume.interleave(pending)), [(kind, {"id": "first"}) for kind in resume.SLICE])
+
+    def test_checkpoint_counts_require_durable_ledger(self):
+        entry = {"kind": "full_history", "source": {"id": "test"}, "status": "INDEXED"}
+        metrics = {"unprocessed_retained_inputs": {"full_history": 1}, "retained_inputs_processed": {},
+                   "committed_checkpoints": 0}
+        store = Mock()
+        store.save.side_effect = ValueError("write failed")
+        with patch.object(resume.gh, "content", side_effect=resume.gh.Missing("not yet stored")):
+            with self.assertRaisesRegex(ValueError, "write failed"):
+                resume.checkpoint(store, None, {"tasks": {}}, [entry], metrics)
+        self.assertEqual(store.method_calls[0][0], "put")
+        self.assertEqual(metrics["committed_checkpoints"], 0)
+        self.assertEqual(metrics["unprocessed_retained_inputs"], {"full_history": 1})
 
 
 if __name__ == "__main__":

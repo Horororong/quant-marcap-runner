@@ -9,6 +9,7 @@ on:
       - '.github/workflows/financial-archive-retained.yml'
       - 'scripts/financial_archive_stage.py'
       - 'scripts/financial_archive_resume.py'
+      - 'scripts/financial_bulk_source.py'
       - 'scripts/test_financial_archive_stage.py'
 
 permissions:
@@ -43,3 +44,5 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           B_PRIVATE_BACKUP_TOKEN: ${{ secrets.B_PRIVATE_BACKUP_TOKEN }}
         run: python3 scripts/financial_archive_resume.py
+      - name: Check the official archive catalogue without source API credentials
+        run: python3 scripts/financial_bulk_source.py
