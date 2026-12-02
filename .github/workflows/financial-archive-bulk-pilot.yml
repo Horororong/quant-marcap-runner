@@ -5,14 +5,19 @@ on:
 permissions:
   contents: read
 jobs:
-  inspect:
+  sample:
     if: github.repository == 'Horororong/quant-marcap-runner' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 9
+    concurrency:
+      group: super-value-fast-pit-backfill
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: scripts
           persist-credentials: false
-      - name: Read current official form
-        run: python3 scripts/probe_financial_bulk_form.py
+      - name: Read and privately preserve one 2015 annual statement package
+        env:
+          B_PRIVATE_BACKUP_TOKEN: ${{ secrets.B_PRIVATE_BACKUP_TOKEN }}
+        run: python3 scripts/financial_bulk_archive.py
