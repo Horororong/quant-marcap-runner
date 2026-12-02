@@ -1,0 +1,45 @@
+name: Stage retained domestic financial statements
+
+on:
+  schedule:
+    - cron: '20 10 * * *' # 19:20 KST
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/financial-archive-retained.yml'
+      - 'scripts/financial_archive_stage.py'
+      - 'scripts/financial_archive_resume.py'
+      - 'scripts/test_financial_archive_stage.py'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts -p test_financial_archive_stage.py
+  stage:
+    if: github.repository == 'Horororong/quant-marcap-runner' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: super-value-fast-pit-backfill
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Stage existing inputs with private write/readback
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          B_PRIVATE_BACKUP_TOKEN: ${{ secrets.B_PRIVATE_BACKUP_TOKEN }}
+        run: python3 scripts/financial_archive_resume.py
