@@ -1,0 +1,54 @@
+name: Daily 2021 Q1/H1 DART OFS backfill
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '45 23 * * *' # 08:45 KST the following date
+  pull_request:
+    paths:
+      - '.github/workflows/backfill-dart-ofs-2021.yml'
+      - 'scripts/dart_ofs_2021_daily.py'
+      - 'scripts/test_dart_ofs_2021_daily.py'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test scope, checkpoints and response verification without network
+        run: python3 -m unittest discover -s scripts -p 'test_dart_ofs_2021_daily.py'
+
+  collect:
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 11
+    concurrency:
+      group: super-value-fast-pit-backfill
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Collect only unrequested 2021 Q1 and H1 OFS responses
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          B_PRIVATE_BACKUP_TOKEN: ${{ secrets.B_PRIVATE_BACKUP_TOKEN }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: python3 scripts/dart_ofs_2021_daily.py
