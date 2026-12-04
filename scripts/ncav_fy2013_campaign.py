@@ -37,6 +37,12 @@ SECONDS = 600
 ACCEPTED = {"STORED", "NO_DATA"}
 FINISHED = {"NORMAL_EXIT", "CHECKPOINT_HTTP", "CHECKPOINT_TIME"}
 WORKFLOW = ".github/workflows/ncav-fy2013-kosdaq.yml"
+# Only this reviewed incident may leave a failed receipt behind in this grant.
+UNAVAILABLE_RECEIPT = "20140331002076"
+RESUME_RECEIPT = "20140331002078"
+TIMEOUT_ACTION = "46519565958"
+REVIEWED_HELD_ACTIONS = {TIMEOUT_ACTION, "46585277852", "46887574168", "47159867286"}
+HANDOFF_RESERVE_SECONDS = 30
 
 def require(condition, reason):
     if not condition:
@@ -91,16 +97,46 @@ def seed_pilot(journal):
             and p["tasks"][:PER_RUN-used] == tasks[used:], "CAMPAIGN_PILOT_NEXT_RECEIPT")
     return tasks[:used], state
 
+
+def reviewed_timeout(current):
+    held = [r for r in current.get("runs", []) if r["status"] not in FINISHED]
+    if len(held) != 1:
+        return False
+    incident = held[0]
+    failed_key = "document:" + UNAVAILABLE_RECEIPT
+    tasks = current.get("tasks", {})
+    failed = tasks.get(failed_key, {})
+    return ((str(incident.get("github_run_id")), incident["status"], incident.get("http"),
+             incident.get("remaining_unrequested")) == (TIMEOUT_ACTION, "STOP_FAILURE", 39, 346)
+            and failed.get("run_id") == incident.get("id")
+            and incident.get("id") is not None
+            and failed.get("status") == "FAILED"
+            and failed.get("error_class") == "TimeoutError"
+            and not any(failed.get(k) for k in ("sha256", "response_file", "http_status"))
+            and all(row["status"] in ACCEPTED for k, row in tasks.items() if k != failed_key))
+
+
+def allow_predecessor(previous, current):
+    if previous is None or previous.get("conclusion") in ("success", "skipped"):
+        return
+    require(previous.get("status") == "completed" and previous.get("conclusion") == "failure"
+            and str(previous.get("id")) in REVIEWED_HELD_ACTIONS and reviewed_timeout(current),
+            "CAMPAIGN_PRIOR_WORKFLOW_HELD")
+
+
 def run_limit(plan, pilot, current, now):
     combined = [*pilot["runs"], *current.get("runs", [])]
     today = [r for r in combined if day(datetime.fromisoformat(r["day"])) == day(now)]
     if len(today) >= PER_DAY_RUNS:
         return 0
     spent = sum(r["http"] for r in today)
-    if any(r["status"] not in FINISHED for r in current.get("runs", [])):
-        raise Stop("CAMPAIGN_PRIOR_RUN_HELD")
     approved = plan["tasks"]
-    remaining = sum(s is None for s in statuses(current, approved))
+    pending = [task for task, status in zip(approved, statuses(current, approved)) if status is None]
+    if any(r["status"] not in FINISHED for r in current.get("runs", [])):
+        require(plan.get("grant_id") == GRANT and reviewed_timeout(current), "CAMPAIGN_PRIOR_RUN_HELD")
+        if current["runs"][-1]["status"] == "STOP_FAILURE":
+            require(pending and pending[0]["receipt"] == RESUME_RECEIPT, "CAMPAIGN_RESUME_POSITION")
+    remaining = len(pending)
     # The carried remainder finishes the gated tranche of eighty.
     # Only normal verified terminal states open the additional tranche.
     seed_remaining = statuses(current, approved[:SEED - plan["pilot_used_http"]])
@@ -209,10 +245,10 @@ def execute(out):
     public, private = gh.API(public_token, deadline), PaceMutations(private_token, deadline)
     earlier = public("GET", f"/repos/{gh.PUBLIC}/actions/workflows/{Path(WORKFLOW).name}/runs?branch=main&per_page=10")
     predecessors = [r for r in earlier["workflow_runs"] if str(r["id"]) != os.environ["GITHUB_RUN_ID"]]
-    require(not predecessors or predecessors[0]["conclusion"] in ("success", "skipped"),
-            "CAMPAIGN_PRIOR_WORKFLOW_HELD")
     data, _ = gh.content(private, gh.PRIVATE, gh.PREFIX + "budget.json", gh.BRANCH)
     ledger = json.loads(data)
+    predecessor = predecessors[0] if predecessors else None
+    allow_predecessor(predecessor, ledger.get("additional_finite_grants", {}).get(GRANT, {}).get("queue_state", {}))
     matches = [h for h, x in ledger["prepared_ncav_plans"].items()
                if x.get("approved") is True and x["plan"].get("grant_id") == GRANT]
     require(len(matches) == 1, "CAMPAIGN_PLAN_NOT_INSTALLED")
@@ -222,6 +258,7 @@ def execute(out):
     need = len(ledger.get("additional_finite_grants", {}).get(GRANT, {}).get("queue_state", {}).get("tasks", {}))
     require(remaining_api(private_token) >= 4 * need + 350, "CAMPAIGN_GITHUB_QUOTA")
     j = Journal(private, gh, out, matches[0], envelope_validator=validate_campaign)
+    allow_predecessor(predecessor, j.outer.get("additional_finite_grants", {}).get(GRANT, {}).get("queue_state", {}))
     j.reconcile_completed_runner(public)
     j.verify_requests()
     pilot_tasks, pilot = seed_pilot(j)
@@ -290,8 +327,13 @@ def execute(out):
         if (min(midnight, datetime.fromisoformat(END)) - local).total_seconds() < SECONDS:
             update_counts(state)
             break
+        # Keep time for private checkpoint writes before charging another request.
+        transport_seconds = min(SECONDS, int(private.deadline-time.monotonic())) - HANDOFF_RESERVE_SECONDS
+        if transport_seconds <= HANDOFF_RESERVE_SECONDS:
+            update_counts(state)
+            break
         result = run(p, out, approved=True, transport=fetch, acquire_shared_day=lease,
-                     seconds=min(SECONDS, int(private.deadline-time.monotonic())),
+                     seconds=transport_seconds,
                      max_http=cap, now=now, mirror=j.mirror, preserve=j.preserve)
         durations.append(round(time.monotonic() - slice_started, 2))
         updated = j.outer["additional_finite_grants"][GRANT]["queue_state"]

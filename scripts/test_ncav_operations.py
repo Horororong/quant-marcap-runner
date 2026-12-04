@@ -231,4 +231,62 @@ class CampaignLimits(unittest.TestCase):
         self.assertFalse(c.guard_hour([self.now-timedelta(minutes=m) for m in (0, 30, 69)], self.now))
         self.assertTrue(c.guard_hour([self.now-timedelta(minutes=m) for m in (0, 30, 70)], self.now))
 
+    def reviewed_interruption(self):
+        c = self.c
+        failed, following = (dict(self.tasks[0], receipt=receipt)
+                             for receipt in (c.UNAVAILABLE_RECEIPT, c.RESUME_RECEIPT))
+        plan = dict(self.plan, tasks=[*self.tasks[:40], failed, following])
+        held = dict(id="verified-incident", day=self.now.isoformat(), status="STOP_FAILURE", http=39,
+                    remaining_unrequested=346, github_run_id=c.TIMEOUT_ACTION)
+        tasks = {key(t): {"status": "STORED"} for t in self.tasks[:40]}
+        tasks[key(failed)] = dict(status="FAILED", run_id=held["id"], error_class="TimeoutError")
+        state = dict(plan_hash=fingerprint(plan), used_http=41, runs=[held], tasks=tasks)
+        return plan, state, failed, following
+
+    def test_reviewed_timeout_leaves_attempt_and_resumes_first_unrequested(self):
+        c = self.c
+        p, state, failed, following = self.reviewed_interruption()
+        original = copy.deepcopy(state["tasks"][key(failed)])
+        now = datetime.fromisoformat("2026-12-04T21:30:00+09:00")
+        cap = c.run_limit(p, self.pilot, state, now)
+        self.assertEqual(cap, 1)
+        c.allow_predecessor({"status": "completed", "conclusion": "failure", "id": 47159867286}, state)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ledger.json"
+            path.write_text(json.dumps(state))
+            called = []
+            def source(request):
+                called.append(request)
+                b = io.BytesIO()
+                with zipfile.ZipFile(b, "w") as z:
+                    z.writestr(request["receipt"] + ".xml", "<DOCUMENT/>")
+                return classify_response(request, b.getvalue())
+            result = run(p, directory, approved=True, transport=source,
+                         acquire_shared_day=lambda *_: None, now=now, max_http=cap)
+            restored = json.loads(path.read_text())
+            self.assertEqual(called, [following])
+            self.assertEqual(restored["tasks"][key(failed)], original)
+            self.assertEqual(restored["tasks"][key(following)]["status"], "STORED")
+            self.assertEqual(result["total_http"], 42)
+            self.assertEqual(result["remaining_unrequested"], 0)
+
+    def test_unreviewed_errors_workflows_and_positions_remain_held(self):
+        c = self.c
+        p, state, failed, following = self.reviewed_interruption()
+        with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_PRIOR_WORKFLOW_HELD"):
+            c.allow_predecessor({"status": "completed", "conclusion": "failure", "id": 123}, state)
+        with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_RESUME_POSITION"):
+            unexpected = dict(following, receipt="20140331002079")
+            c.run_limit(dict(p, tasks=[*p["tasks"][:-1], unexpected]), self.pilot, state, self.now)
+        for changes in ({"error_class": "PermissionError"}, {"sha256": "9" * 64}, {"run_id": "different"}):
+            with self.subTest(changes=changes):
+                altered = copy.deepcopy(state)
+                altered["tasks"][key(failed)].update(changes)
+                with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_PRIOR_RUN_HELD"):
+                    c.run_limit(p, self.pilot, altered, self.now)
+        extra_failure = copy.deepcopy(state)
+        extra_failure["runs"].append(dict(extra_failure["runs"][0], id="new-timeout"))
+        with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_PRIOR_RUN_HELD"):
+            c.run_limit(p, self.pilot, extra_failure, self.now)
+
 if __name__=='__main__':unittest.main()
