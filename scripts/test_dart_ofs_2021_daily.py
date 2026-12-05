@@ -105,6 +105,39 @@ class OfsDailyTests(unittest.TestCase):
         self.assertEqual(run({"Q1:00000001": []}, state, Archive(), self.fail)[0], "KST_DAILY_LIMIT")
         self.assertEqual(state["days"][collector.day(TODAY)], "old_run")
 
+    def test_verified_cutover_counts_legacy_as_first_slice(self):
+        targets = {f"Q1:{n:08d}": [] for n in range(281)}
+        state, store = ledger(), Archive()
+        legacy = list(targets)[:40]
+        state["days"][collector.CUTOVER_DAY] = collector.CUTOVER_RUN
+        for key in legacy:
+            state["tasks"][key] = dict(day=collector.CUTOVER_DAY, run_id=collector.CUTOVER_RUN,
+                                       status="NO_DATA", sha256=sha(EMPTY))
+        start = collector.CUTOVER_COMPLETED
+        self.assertEqual(run(targets, state, store, self.fail, start + timedelta(hours=1))[0],
+                         "SLICE_SPACING")
+        calls = []
+        for step in range(1, 6):
+            result, stats = run(targets, state, store, lambda k: calls.append(k) or EMPTY,
+                                start + timedelta(hours=2 * step))
+            self.assertEqual((result, stats["http_started"], stats["slice"]),
+                             ("CHECKPOINT_LIMIT", 40, step + 1))
+        self.assertEqual(run(targets, state, store, self.fail, start + timedelta(hours=12))[0],
+                         "KST_DAILY_LIMIT")
+        self.assertEqual(calls, list(targets)[40:240])
+        self.assertEqual(state["days"][collector.CUTOVER_DAY], collector.CUTOVER_RUN)
+
+    def test_cutover_bad_legacy_evidence_stays_held(self):
+        targets = {f"Q1:{n:08d}": [] for n in range(41)}
+        state = ledger()
+        state["days"][collector.CUTOVER_DAY] = collector.CUTOVER_RUN
+        for key in list(targets)[:40]:
+            state["tasks"][key] = dict(day=collector.CUTOVER_DAY, run_id=collector.CUTOVER_RUN,
+                                       status="NO_DATA", sha256=sha(EMPTY))
+        state["tasks"][next(iter(targets))]["status"] = "FAILED"
+        self.assertEqual(run(targets, state, Archive(), self.fail, collector.CUTOVER_COMPLETED
+                             + timedelta(hours=4))[0], "KST_DAILY_LIMIT")
+
     def test_quota_or_unclean_run_holds_remaining_slots_same_day(self):
         targets = dict.fromkeys(["Q1:00000001", "Q1:00000002"])
         later = TODAY + timedelta(hours=2)
