@@ -1,6 +1,6 @@
 from collections import Counter
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import unittest
 from unittest.mock import patch
 
@@ -42,7 +42,7 @@ def ledger():
 
 
 def run(targets, state, store, query, now=TODAY, expired=False):
-    stats = dict(run_id="1", http_started=0, verified_responses=0, verified_financials=0)
+    stats = dict(run_id=str(now.timestamp()), http_started=0, verified_responses=0, verified_financials=0)
     result = collector.run_batch(targets, state, store, query, lambda: now, 600,
                                  lambda: 529 if expired else 0, stats)
     return result, stats
@@ -79,10 +79,48 @@ class OfsDailyTests(unittest.TestCase):
 
         phase, stats = run(targets, state, store, query)
         self.assertEqual((phase, stats["http_started"], stats["verified_financials"]), ("CHECKPOINT_LIMIT", 40, 40))
-        self.assertEqual(run(targets, state, store, query)[0], "KST_DAILY_LIMIT")
+        self.assertEqual(run(targets, state, store, query)[0], "SLICE_SPACING")
         self.assertEqual(run(targets, state, store, query, TOMORROW)[0], "COMPLETE")
         self.assertEqual(calls, list(targets))
         self.assertEqual(run(targets, state, store, query, TOMORROW)[1]["http_started"], 0)
+
+    def test_six_slices_stop_at_240_even_if_called_again(self):
+        targets = {f"Q1:{n:08d}": [] for n in range(241)}
+        state, store = ledger(), Archive()
+        start = TODAY.replace(hour=0)
+        calls = []
+        for step in range(6):
+            phase, stats = run(targets, state, store, lambda k: calls.append(k) or EMPTY,
+                               start + timedelta(hours=2 * step))
+            self.assertEqual((phase, stats["http_started"], stats["slice"]),
+                             ("CHECKPOINT_LIMIT", 40, step + 1))
+        self.assertEqual(run(targets, state, store, self.fail, start + timedelta(hours=12))[0],
+                         "KST_DAILY_LIMIT")
+        self.assertEqual(calls, list(targets)[:240])
+        self.assertEqual(run(targets, state, store, lambda k: EMPTY, TOMORROW)[0], "COMPLETE")
+
+    def test_legacy_daily_marker_not_reopened(self):
+        state = ledger()
+        state["days"][collector.day(TODAY)] = "old_run"
+        self.assertEqual(run({"Q1:00000001": []}, state, Archive(), self.fail)[0], "KST_DAILY_LIMIT")
+        self.assertEqual(state["days"][collector.day(TODAY)], "old_run")
+
+    def test_quota_or_unclean_run_holds_remaining_slots_same_day(self):
+        targets = dict.fromkeys(["Q1:00000001", "Q1:00000002"])
+        later = TODAY + timedelta(hours=2)
+        state, store = ledger(), Archive()
+        self.assertEqual(run(targets, state, store, lambda target: raw({"status":"020"}))[0], "DART_020")
+        self.assertEqual(run(targets, state, store, self.fail, later)[0], "KST_DAY_HELD")
+        state["accelerated_days"][collector.day(TODAY)][0]["result"] = "STARTED"
+        self.assertEqual(run(targets, state, store, self.fail, later)[0], "KST_DAY_HELD")
+
+    def test_spacing_applies_across_kst_midnight(self):
+        state, store = ledger(), Archive()
+        targets = {f"Q1:{n:08d}": [] for n in range(41)}
+        before = TODAY.replace(hour=14, minute=45)
+        after = TODAY.replace(hour=15, minute=10)
+        self.assertEqual(run(targets, state, store, lambda k: EMPTY, before)[0], "CHECKPOINT_LIMIT")
+        self.assertEqual(run(targets, state, store, self.fail, after)[0], "SLICE_SPACING")
 
     def test_failed_item_is_not_resent_and_storage_is_reconciled(self):
         keys = ["Q1:00000001", "Q1:00000002", "H1:00000001"]

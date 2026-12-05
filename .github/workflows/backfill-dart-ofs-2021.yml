@@ -3,7 +3,7 @@ name: Daily 2021 Q1/H1 DART OFS backfill
 on:
   workflow_dispatch:
   schedule:
-    - cron: '45 23 * * *' # 08:45 KST the following date
+    - cron: '45 23,1,3,5,7,9 * * *' # 08:45 to 18:45 KST, every two hours
   pull_request:
     paths:
       - '.github/workflows/backfill-dart-ofs-2021.yml'
