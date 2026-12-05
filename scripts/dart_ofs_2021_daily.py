@@ -29,6 +29,9 @@ APPROVED = {"Q1": 768, "H1": 755}
 PER_SLICE = 40
 SLICES_PER_DAY = 6
 MIN_SLICE_SPACING = 110 * 60
+CUTOVER_DAY = "2026-12-05"
+CUTOVER_RUN = "47462356877"
+CUTOVER_COMPLETED = datetime(2026, 12, 5, 1, 44, 34, tzinfo=timezone.utc)
 SECONDS = 600
 TERMINAL = {"STORED", "NO_DATA", "NO_FILE", "FAILED"}
 AUTH_FAILURES = {"DART_010", "DART_011", "DART_012", "DART_901", "DART_HTTP_401", "DART_HTTP_403"}
@@ -216,7 +219,17 @@ def run_batch(targets, ledger, store, query, now, limit, clock, stats):
     # Keep the original daily marker for rollback and respect days it already consumed.
     slices = ledger.setdefault("accelerated_days", {})
     if today in ledger["days"] and today not in slices:
-        return "KST_DAILY_LIMIT"
+        # One-time cutover: count the verified legacy slice, never reopen its 40 slots.
+        previous = ledger["days"][today]
+        legacy = [entry for entry in tasks.values() if entry.get("day") == today]
+        if (today != CUTOVER_DAY or previous != CUTOVER_RUN or len(legacy) != PER_SLICE
+                or not all(entry.get("run_id") == previous
+                           and entry.get("status") in ("STORED", "NO_DATA", "NO_FILE")
+                           and re.fullmatch(r"[0-9a-f]{64}", entry.get("sha256", ""))
+                           for entry in legacy)):
+            return "KST_DAILY_LIMIT"
+        slices[today] = [{"run_id": previous, "started": int(CUTOVER_COMPLETED.timestamp()),
+                          "result": "CHECKPOINT_LIMIT"}]
     daily = slices.setdefault(today, [])
     if len(daily) >= SLICES_PER_DAY:
         return "KST_DAILY_LIMIT"
