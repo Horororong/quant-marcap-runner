@@ -26,7 +26,9 @@ DART_ENDPOINT = "https://opendart.fss.or.kr/api/fnlttSinglAcntAll.json"
 WORKFLOW = "backfill-dart-ofs-2021.yml"
 PERIODS = {"Q1": "11013", "H1": "11012"}
 APPROVED = {"Q1": 768, "H1": 755}
-PER_DAY = 40
+PER_SLICE = 40
+SLICES_PER_DAY = 6
+MIN_SLICE_SPACING = 110 * 60
 SECONDS = 600
 TERMINAL = {"STORED", "NO_DATA", "NO_FILE", "FAILED"}
 AUTH_FAILURES = {"DART_010", "DART_011", "DART_012", "DART_901", "DART_HTTP_401", "DART_HTTP_403"}
@@ -211,13 +213,38 @@ def run_batch(targets, ledger, store, query, now, limit, clock, stats):
         return "COMPLETE"
     if ledger.get("auth_hold"):
         return "DART_AUTH_HELD"
-    if today in ledger["days"]:
+    # Keep the original daily marker for rollback and respect days it already consumed.
+    slices = ledger.setdefault("accelerated_days", {})
+    if today in ledger["days"] and today not in slices:
         return "KST_DAILY_LIMIT"
-    ledger["days"][today] = stats["run_id"]
+    daily = slices.setdefault(today, [])
+    if len(daily) >= SLICES_PER_DAY:
+        return "KST_DAILY_LIMIT"
+    stamp = int(now().timestamp())
+    latest = max((entry for runs in slices.values() for entry in runs),
+                 key=lambda entry: entry["started"], default=None)
+    if daily and daily[-1]["result"] not in ("CHECKPOINT_LIMIT", "CHECKPOINT_TIME"):
+        return "KST_DAY_HELD"
+    if latest and stamp - latest["started"] < MIN_SLICE_SPACING:
+        return "SLICE_SPACING"
+    if clock() >= limit-75 or day(now()) != today:
+        return "CHECKPOINT_TIME"
+
+    slot = {"run_id": stats["run_id"], "started": stamp, "result": "STARTED"}
+    daily.append(slot)
+    ledger["days"].setdefault(today, stats["run_id"])
     store.save(ledger)
-    for key in pending[:PER_DAY]:
+    stats["slice"] = len(daily)
+    stats["daily_http_ceiling"] = PER_SLICE * SLICES_PER_DAY
+
+    def close(result):
+        slot["result"] = result
+        store.save(ledger)
+        return result
+
+    for key in pending[:PER_SLICE]:
         if clock() >= limit-75 or day(now()) != today:
-            return "CHECKPOINT_TIME"
+            return close("CHECKPOINT_TIME")
         stats["stage"] = "reserve"
         tasks[key] = {"status": "SENDING", "day": today, "run_id": stats["run_id"]}
         store.save(ledger)
@@ -232,7 +259,7 @@ def run_batch(targets, ledger, store, query, now, limit, clock, stats):
             if reason in AUTH_FAILURES:
                 ledger["auth_hold"] = reason
             store.save(ledger)
-            return reason
+            return close(reason)
         stats["stage"] = "private_save"
         tasks[key].update(status="SAVING", sha256=sha(body))
         store.save(ledger)
@@ -241,7 +268,7 @@ def run_batch(targets, ledger, store, query, now, limit, clock, stats):
         store.save(ledger)
         stats["verified_responses"] += 1
         stats["verified_financials"] += status == "STORED"
-    return "COMPLETE" if len(tasks) == len(targets) else "CHECKPOINT_LIMIT"
+    return close("COMPLETE" if len(tasks) == len(targets) else "CHECKPOINT_LIMIT")
 
 
 def runtime_timeout(_signum, _frame):
@@ -287,7 +314,7 @@ def main():
             store.save(ledger)
         stats["status"] = run_batch(targets, ledger, store, lambda target: fetch(target, key),
                                    lambda: datetime.now(timezone.utc), began+SECONDS, time.monotonic, stats)
-        return 0 if stats["status"] in ("COMPLETE", "CHECKPOINT_LIMIT", "CHECKPOINT_TIME", "KST_DAILY_LIMIT") else 2
+        return 0 if stats["status"] in ("COMPLETE", "CHECKPOINT_LIMIT", "CHECKPOINT_TIME", "KST_DAILY_LIMIT", "SLICE_SPACING") else 2
     except Exception as exc:
         stats["status"] = safe_reason(exc)
         return 2
