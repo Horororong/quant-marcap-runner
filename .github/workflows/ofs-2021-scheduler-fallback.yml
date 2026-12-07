@@ -1,0 +1,44 @@
+name: OFS 2021 scheduler fallback
+
+on:
+  push:
+    branches:
+      - ops/ofs-2021-heartbeat
+    paths:
+      - .github/ops/ofs-2021-heartbeat.txt
+
+permissions:
+  actions: write
+
+concurrency:
+  group: ofs-2021-fallback-control
+  cancel-in-progress: false
+
+jobs:
+  request:
+    if: github.repository == 'Horororong/quant-marcap-runner' && github.ref == 'refs/heads/ops/ofs-2021-heartbeat' && github.run_attempt == 1 && !github.event.deleted && github.event.sender.login == 'Horororong'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check KST window and request the existing guarded workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo='Horororong/quant-marcap-runner'
+          now="$(TZ=Asia/Seoul date +%H%M)"
+          if (( 10#$now < 800 || 10#$now >= 2130 )); then
+            echo 'SKIP_OUTSIDE_KST_WINDOW'
+            exit 0
+          fi
+          for status in queued in_progress waiting pending requested; do
+            active="$(gh api "/repos/$repo/actions/runs?status=$status&per_page=100")"
+            jq -e '.total_count <= 100' <<< "$active" >/dev/null
+            if jq -e '.workflow_runs | any((.path | split("/") | last) | test("^(backfill-dart-|backfill-super-value-|collect-|ncav-fy2013-|update-dart-recent)"))' <<< "$active" >/dev/null; then
+              echo 'SKIP_DART_WORKFLOW_ACTIVE'
+              exit 0
+            fi
+          done
+          gh api --method POST "/repos/$repo/actions/workflows/backfill-dart-ofs-2021.yml/dispatches" -f ref=main
+          echo 'REQUESTED_GUARDED_MAIN_RUN'
