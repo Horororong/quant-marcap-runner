@@ -41,15 +41,35 @@ WORKFLOW = ".github/workflows/ncav-fy2013-kosdaq.yml"
 UNAVAILABLE_RECEIPT = "20140331002076"
 RESUME_RECEIPT = "20140331002078"
 TIMEOUT_ACTION = "46519565958"
-REVIEWED_HELD_ACTIONS = {TIMEOUT_ACTION, "46585277852", "46887574168", "47159867286"}
+# The second reviewed incident: one request ended in a control-path Stop on 2026-12-04.
+SECOND_STOP_ACTION = "47334882915"
+REVIEWED_HELD_ACTIONS = {TIMEOUT_ACTION, "46585277852", "46887574168", "47159867286",
+                         SECOND_STOP_ACTION, "47438194836", "47575832189", "47709521932"}
+REVIEWED_INCIDENTS = ((TIMEOUT_ACTION, 39, 346, "TimeoutError"), (SECOND_STOP_ACTION, 18, 328, "Stop"))
+# The approved plan and its original window stay unchanged. This one later window opens
+# only when the private ledger also holds the exactly matching approved extension.
+EXTENSIONS = "ncav_window_extensions"
+EXTENSION_START = "2026-12-17T00:00:00+09:00"
+EXTENSION_END = "2026-12-23T23:59:59+09:00"
 HANDOFF_RESERVE_SECONDS = 30
 
 def require(condition, reason):
     if not condition:
         raise Stop(reason)
 
-def inside_window(now):
-    return datetime.fromisoformat(START) <= now <= datetime.fromisoformat(END)
+def inside_window(now, extension=True):
+    windows = [(START, END), *([(EXTENSION_START, EXTENSION_END)] if extension else [])]
+    return any(datetime.fromisoformat(a) <= now <= datetime.fromisoformat(b) for a, b in windows)
+
+def window_end(now):
+    return datetime.fromisoformat(END if inside_window(now, extension=False) else EXTENSION_END)
+
+def validate_extension(ledger, plan_hash):
+    rows = [x for x in ledger.get(EXTENSIONS, {}).values() if x.get("grant_id") == GRANT]
+    require(len(rows) == 1 and rows[0] == {
+        "approved": True, "grant_id": GRANT, "plan_fingerprint": plan_hash,
+        "valid_from": EXTENSION_START, "valid_until": EXTENSION_END,
+        "reviewed_stop_action": SECOND_STOP_ACTION}, "CAMPAIGN_EXTENSION_NOT_APPROVED")
 
 def valid_task(task):
     return (set(task) == {"endpoint", "receipt", "corp_code", "legacy_fy_backfill"}
@@ -98,22 +118,32 @@ def seed_pilot(journal):
     return tasks[:used], state
 
 
+def incident_failure(current, incident):
+    rows = [k for k, row in current.get("tasks", {}).items()
+            if row.get("status") == "FAILED" and incident.get("id") is not None
+            and row.get("run_id") == incident.get("id")]
+    return rows[0] if len(rows) == 1 else None
+
+
 def reviewed_timeout(current):
+    """Only the reviewed incidents, in order, may leave one failed receipt each."""
     held = [r for r in current.get("runs", []) if r["status"] not in FINISHED]
-    if len(held) != 1:
+    if not 1 <= len(held) <= len(REVIEWED_INCIDENTS):
         return False
-    incident = held[0]
-    failed_key = "document:" + UNAVAILABLE_RECEIPT
     tasks = current.get("tasks", {})
-    failed = tasks.get(failed_key, {})
-    return ((str(incident.get("github_run_id")), incident["status"], incident.get("http"),
-             incident.get("remaining_unrequested")) == (TIMEOUT_ACTION, "STOP_FAILURE", 39, 346)
-            and failed.get("run_id") == incident.get("id")
-            and incident.get("id") is not None
-            and failed.get("status") == "FAILED"
-            and failed.get("error_class") == "TimeoutError"
-            and not any(failed.get(k) for k in ("sha256", "response_file", "http_status"))
-            and all(row["status"] in ACCEPTED for k, row in tasks.items() if k != failed_key))
+    failed_keys = set()
+    for incident, (action, http, remaining, error) in zip(held, REVIEWED_INCIDENTS):
+        failed_key = incident_failure(current, incident)
+        failed = tasks.get(failed_key, {})
+        if not ((str(incident.get("github_run_id")), incident["status"], incident.get("http"),
+                 incident.get("remaining_unrequested")) == (action, "STOP_FAILURE", http, remaining)
+                and failed_key is not None
+                and failed.get("error_class") == error
+                and not any(failed.get(k) for k in ("sha256", "response_file", "http_status"))):
+            return False
+        failed_keys.add(failed_key)
+    return ("document:" + UNAVAILABLE_RECEIPT in failed_keys
+            and all(row["status"] in ACCEPTED for k, row in tasks.items() if k not in failed_keys))
 
 
 def allow_predecessor(previous, current):
@@ -134,8 +164,16 @@ def run_limit(plan, pilot, current, now):
     pending = [task for task, status in zip(approved, statuses(current, approved)) if status is None]
     if any(r["status"] not in FINISHED for r in current.get("runs", [])):
         require(plan.get("grant_id") == GRANT and reviewed_timeout(current), "CAMPAIGN_PRIOR_RUN_HELD")
-        if current["runs"][-1]["status"] == "STOP_FAILURE":
-            require(pending and pending[0]["receipt"] == RESUME_RECEIPT, "CAMPAIGN_RESUME_POSITION")
+        last = current["runs"][-1]
+        if last["status"] == "STOP_FAILURE":
+            held = [r for r in current["runs"] if r["status"] not in FINISHED]
+            failed_key = incident_failure(current, last)
+            keys = [key(t) for t in approved]
+            require(failed_key in keys, "CAMPAIGN_RESUME_POSITION")
+            position = keys.index(failed_key) + 1
+            require(pending and position < len(approved) and pending[0] == approved[position]
+                    and (len(held) > 1 or pending[0]["receipt"] == RESUME_RECEIPT),
+                    "CAMPAIGN_RESUME_POSITION")
     remaining = len(pending)
     # The carried remainder finishes the gated tranche of eighty.
     # Only normal verified terminal states open the additional tranche.
@@ -252,6 +290,10 @@ def execute(out):
     matches = [h for h, x in ledger["prepared_ncav_plans"].items()
                if x.get("approved") is True and x["plan"].get("grant_id") == GRANT]
     require(len(matches) == 1, "CAMPAIGN_PLAN_NOT_INSTALLED")
+    extension = None
+    if not inside_window(now, extension=False):
+        validate_extension(ledger, matches[0])
+        extension = (EXTENSION_START, EXTENSION_END)
     def extend(seconds):
         public.deadline = private.deadline = time.monotonic() + seconds
 
@@ -324,7 +366,7 @@ def execute(out):
         kst = timezone(timedelta(hours=9))
         local = now.astimezone(kst)
         midnight = (local + timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
-        if (min(midnight, datetime.fromisoformat(END)) - local).total_seconds() < SECONDS:
+        if (min(midnight, window_end(now)) - local).total_seconds() < SECONDS:
             update_counts(state)
             break
         # Keep time for private checkpoint writes before charging another request.
@@ -334,7 +376,7 @@ def execute(out):
             break
         result = run(p, out, approved=True, transport=fetch, acquire_shared_day=lease,
                      seconds=transport_seconds,
-                     max_http=cap, now=now, mirror=j.mirror, preserve=j.preserve)
+                     max_http=cap, now=now, mirror=j.mirror, preserve=j.preserve, window=extension)
         durations.append(round(time.monotonic() - slice_started, 2))
         updated = j.outer["additional_finite_grants"][GRANT]["queue_state"]
         print(json.dumps({**result, "seconds": durations[-1]}), flush=True)

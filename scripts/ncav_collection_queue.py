@@ -16,10 +16,12 @@ def key(task):
     if task['endpoint']=='document.xml':return 'document:'+task['receipt']
     if task['endpoint']!='fnlttSinglAcntAll.json':raise ValueError('Endpoint outside fixed NCAV scope')
     return ':'.join(str(task[x])for x in ['corp_code','bsns_year','reprt_code','fs_div'])
-def run(plan,destination,*,approved,transport,acquire_shared_day,seconds=600,max_http=0,now=None,clock=time.monotonic,mirror=None,preserve=None,reviewed_tasks=()):
+def run(plan,destination,*,approved,transport,acquire_shared_day,seconds=600,max_http=0,now=None,clock=time.monotonic,mirror=None,preserve=None,reviewed_tasks=(),window=None):
     if approved is not True:raise PermissionError('NCAV collection is not approved')
     now=now or datetime.now(timezone.utc);now=now.astimezone(timezone.utc)
-    if not datetime.fromisoformat(plan['valid_from'])<=now<=datetime.fromisoformat(plan['valid_until']):raise PermissionError('Outside approved window')
+    # A caller may pass only a window that a separate approved record already validated.
+    start,end=window or(plan['valid_from'],plan['valid_until'])
+    if not datetime.fromisoformat(start)<=now<=datetime.fromisoformat(end):raise PermissionError('Outside approved window')
     if not 0<seconds<=600 or not 0<max_http<=plan['max_http']:raise ValueError('Invalid per-run budget')
     d=Path(destination);d.mkdir(parents=True,exist_ok=True);os.chmod(d,0o700)
     with(d/'.lock').open('a')as lock:
