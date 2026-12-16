@@ -2,11 +2,8 @@ name: Daily 2021 Q1/H1 DART OFS backfill
 
 on:
   workflow_dispatch:
-  schedule:
-    # Scheduled events can be delayed or dropped. These are collection opportunities,
-    # not extra requests: the journal still requires 110 minutes between starts
-    # and admits no more than six 40-request slices per KST day.
-    - cron: '17,47 0-11,22-23 * * *' # 07:17–20:47 KST
+  # Schedule removed: the bounded 2021 Q1/H1 OFS scope reported COMPLETE
+  # (1,523 targets, 0 unrequested) since 2026-12-14 KST. Run manually if needed.
   pull_request:
     paths:
       - '.github/workflows/backfill-dart-ofs-2021.yml'

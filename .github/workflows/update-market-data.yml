@@ -74,7 +74,9 @@ jobs:
       - name: Run All Weather long-proxy backtest
         run: |
           python scripts/backtest_all_weather_long.py
-          python scripts/all_weather_template_v2_14_summary.py
+          # Legacy regression helper compares against a frozen 2026-08-31 snapshot
+          # at 1e-10 precision and fails whenever Yahoo revises adjusted prices.
+          # Run it manually when needed; it is not part of the weekly refresh.
 
       - name: Validate all data
         run: |
@@ -91,5 +93,6 @@ jobs:
             echo "No market data changes."
           else
             git commit -m "Update market data and portfolio backtests"
+            git pull --rebase origin main
             git push
           fi
