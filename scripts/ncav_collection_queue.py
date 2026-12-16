@@ -16,7 +16,7 @@ def key(task):
     if task['endpoint']=='document.xml':return 'document:'+task['receipt']
     if task['endpoint']!='fnlttSinglAcntAll.json':raise ValueError('Endpoint outside fixed NCAV scope')
     return ':'.join(str(task[x])for x in ['corp_code','bsns_year','reprt_code','fs_div'])
-def run(plan,destination,*,approved,transport,acquire_shared_day,seconds=600,max_http=0,now=None,clock=time.monotonic,mirror=None,preserve=None,reviewed_tasks=()):
+def run(plan,destination,*,approved,transport,acquire_shared_day,seconds=600,max_http=0,now=None,clock=time.monotonic,mirror=None,preserve=None,reviewed_tasks=(),record_failure_stage=False):
     if approved is not True:raise PermissionError('NCAV collection is not approved')
     now=now or datetime.now(timezone.utc);now=now.astimezone(timezone.utc)
     if not datetime.fromisoformat(plan['valid_from'])<=now<=datetime.fromisoformat(plan['valid_until']):raise PermissionError('Outside approved window')
@@ -80,7 +80,7 @@ def run(plan,destination,*,approved,transport,acquire_shared_day,seconds=600,max
         # Must be the real global lease in deployment; local tests use a fake.
         acquire_shared_day(plan['grant_id'],now)
         rid=uuid.uuid4().hex;runrow=dict(id=rid,day=now.isoformat(),http=0,status='STARTED');state['runs'].append(runrow);checkpoint()
-        start=clock()
+        start=clock();failure_stage=None
         for k,t in pending:
             if clock()-start>=seconds-30:runrow['status']='CHECKPOINT_TIME';break
             if runrow['http']>=max_http or state['used_http']>=plan['max_http']:runrow['status']='CHECKPOINT_HTTP';break
@@ -89,20 +89,32 @@ def run(plan,destination,*,approved,transport,acquire_shared_day,seconds=600,max
             state['tasks'][k]=dict(status='SENDING',run_id=rid);state['used_http']+=1;runrow['http']+=1;checkpoint()
             try:
                 # Single attempt. No tokens/URLs/auth headers in persisted errors.
+                stage='source_fetch_or_parse'
                 result=transport(t)
+                stage='response_validation'
                 if result['status']not in {'STORED','NO_DATA','NO_PAIR'}:raise ValueError('Rejected source response')
-                body=result['body'];name=hashlib.sha256(k.encode()).hexdigest()+'.bin'
+                body=result['body']
+                stage='local_response_write'
+                name=hashlib.sha256(k.encode()).hexdigest()+'.bin'
                 raw=d/'responses'/name;raw.parent.mkdir(exist_ok=True);tmp=raw.with_suffix('.tmp');tmp.write_bytes(body);os.chmod(tmp,0o600);os.replace(tmp,raw)
-                if preserve is not None:preserve(body)
+                if preserve is not None:
+                    stage='private_response_preservation'
+                    preserve(body)
+                stage='response_metadata'
                 state['tasks'][k]=dict(status=result['status'],run_id=rid,response_file='responses/'+name,bytes=len(body),sha256=hashlib.sha256(body).hexdigest(),metadata=result.get('metadata',{}))
             except Exception as exc:
                 state['tasks'][k]=dict(status='FAILED',run_id=rid,error_class=type(exc).__name__)
+                if record_failure_stage:
+                    # Fixed labels only; never include exception text or source data.
+                    failure_stage=stage;state['tasks'][k]['failure_stage']=stage
                 if isinstance(getattr(exc,'code',None),int):state['tasks'][k]['http_status']=exc.code
                 runrow['status']='STOP_FAILURE';checkpoint();break
             checkpoint()
         else:runrow['status']='NORMAL_EXIT'
         runrow['remaining_unrequested']=sum(k not in state['tasks']for k in tasks);checkpoint()
-        return dict(status=runrow['status'],http=runrow['http'],total_http=state['used_http'],remaining_unrequested=runrow['remaining_unrequested'])
+        result=dict(status=runrow['status'],http=runrow['http'],total_http=state['used_http'],remaining_unrequested=runrow['remaining_unrequested'])
+        if failure_stage is not None:result['failure_stage']=failure_stage
+        return result
 
 def classify_legacy_annual_document(task, body):
     """An official missing file is terminal for this receipt, not for its batch."""

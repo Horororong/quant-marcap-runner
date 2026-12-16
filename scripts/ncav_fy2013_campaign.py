@@ -334,7 +334,8 @@ def execute(out):
             break
         result = run(p, out, approved=True, transport=fetch, acquire_shared_day=lease,
                      seconds=transport_seconds,
-                     max_http=cap, now=now, mirror=j.mirror, preserve=j.preserve)
+                     max_http=cap, now=now, mirror=j.mirror, preserve=j.preserve,
+                     record_failure_stage=True)
         durations.append(round(time.monotonic() - slice_started, 2))
         updated = j.outer["additional_finite_grants"][GRANT]["queue_state"]
         print(json.dumps({**result, "seconds": durations[-1]}), flush=True)
