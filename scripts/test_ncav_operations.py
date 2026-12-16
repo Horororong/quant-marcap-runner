@@ -289,4 +289,96 @@ class CampaignLimits(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_PRIOR_RUN_HELD"):
             c.run_limit(p, self.pilot, extra_failure, self.now)
 
+    def test_extension_window_requires_exact_approved_record(self):
+        c = self.c
+        inside = datetime.fromisoformat("2026-12-17T00:10:00+09:00")
+        self.assertTrue(c.inside_window(inside))
+        self.assertFalse(c.inside_window(inside, extension=False))
+        for outside in ("2026-12-10T12:00:00+09:00", "2026-12-24T00:00:00+09:00"):
+            self.assertFalse(c.inside_window(datetime.fromisoformat(outside)))
+        self.assertEqual(c.window_end(inside), datetime.fromisoformat(c.EXTENSION_END))
+        self.assertEqual(c.window_end(self.now), datetime.fromisoformat(c.END))
+        record = {"approved": True, "grant_id": c.GRANT, "plan_fingerprint": "a" * 64,
+                  "valid_from": c.EXTENSION_START, "valid_until": c.EXTENSION_END,
+                  "reviewed_stop_action": c.SECOND_STOP_ACTION}
+        c.validate_extension({c.EXTENSIONS: {"x": record}}, "a" * 64)
+        for ledger in ({}, {c.EXTENSIONS: {"x": dict(record, approved=False)}},
+                       {c.EXTENSIONS: {"x": dict(record, valid_until="2026-12-31T23:59:59+09:00")}},
+                       {c.EXTENSIONS: {"x": dict(record, plan_fingerprint="b" * 64)}},
+                       {c.EXTENSIONS: {"x": dict(record, max_http=999)}},
+                       {c.EXTENSIONS: {"x": record, "y": record}}):
+            with self.subTest(ledger=ledger):
+                with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_EXTENSION_NOT_APPROVED"):
+                    c.validate_extension(ledger, "a" * 64)
+
+    def second_interruption(self):
+        c = self.c
+        p, state, failed, following = self.reviewed_interruption()
+        stopped, after = (dict(self.tasks[0], receipt=receipt)
+                          for receipt in ("20140331009001", "20140331009002"))
+        plan = dict(p, tasks=[*p["tasks"], stopped, after])
+        second = dict(id="second-incident", day="2026-12-04T21:32:57+09:00", status="STOP_FAILURE",
+                      http=18, remaining_unrequested=328, github_run_id=c.SECOND_STOP_ACTION)
+        state = copy.deepcopy(state)
+        state["tasks"][key(following)] = {"status": "STORED"}
+        state["tasks"][key(stopped)] = dict(status="FAILED", run_id=second["id"], error_class="Stop")
+        state["runs"].append(second)
+        state.update(plan_hash=fingerprint(plan), used_http=43)
+        return plan, state, (failed, stopped), after
+
+    def test_second_reviewed_stop_resumes_after_its_receipt(self):
+        c = self.c
+        p, state, failures, after = self.second_interruption()
+        originals = {key(f): copy.deepcopy(state["tasks"][key(f)]) for f in failures}
+        now = datetime.fromisoformat("2026-12-17T00:10:00+09:00")
+        cap = c.run_limit(p, self.pilot, state, now)
+        self.assertEqual(cap, 1)
+        for action in (c.SECOND_STOP_ACTION, 47709521932):
+            c.allow_predecessor({"status": "completed", "conclusion": "failure", "id": action}, state)
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "ledger.json").write_text(json.dumps(state))
+            called = []
+            def source(request):
+                called.append(request)
+                b = io.BytesIO()
+                with zipfile.ZipFile(b, "w") as z:
+                    z.writestr(request["receipt"] + ".xml", "<DOCUMENT/>")
+                return classify_response(request, b.getvalue())
+            with self.assertRaisesRegex(PermissionError, "Outside approved window"):
+                run(p, directory, approved=True, transport=source,
+                    acquire_shared_day=lambda *_: None, now=now, max_http=cap)
+            self.assertEqual(called, [])
+            result = run(p, directory, approved=True, transport=source,
+                         acquire_shared_day=lambda *_: None, now=now, max_http=cap,
+                         window=(c.EXTENSION_START, c.EXTENSION_END))
+            restored = json.loads(Path(directory, "ledger.json").read_text())
+            self.assertEqual(called, [after])
+            for k, original in originals.items():
+                self.assertEqual(restored["tasks"][k], original)
+            self.assertEqual(result["total_http"], 44)
+            self.assertEqual(result["remaining_unrequested"], 0)
+
+    def test_unreviewed_second_stop_remains_held(self):
+        c = self.c
+        p, state, failures, after = self.second_interruption()
+        stopped = failures[1]
+        for run_changes, task_changes in (({"github_run_id": "123"}, {}), ({"http": 19}, {}),
+                                          ({"remaining_unrequested": 327}, {}), ({}, {"error_class": "ValueError"}),
+                                          ({}, {"http_status": 500}), ({}, {"run_id": "other"})):
+            with self.subTest(run=run_changes, task=task_changes):
+                altered = copy.deepcopy(state)
+                altered["runs"][-1].update(run_changes)
+                altered["tasks"][key(stopped)].update(task_changes)
+                with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_PRIOR_RUN_HELD"):
+                    c.run_limit(p, self.pilot, altered, self.now)
+        third = copy.deepcopy(state)
+        third["runs"].append(dict(third["runs"][-1], id="third-incident"))
+        with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_PRIOR_RUN_HELD"):
+            c.run_limit(p, self.pilot, third, self.now)
+        skipped = dict(p, tasks=[*p["tasks"][:-2], dict(after, receipt="20140331009003"), *p["tasks"][-2:]])
+        with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_RESUME_POSITION"):
+            c.run_limit(skipped, self.pilot, state, self.now)
+        with self.assertRaisesRegex(RuntimeError, "CAMPAIGN_PRIOR_WORKFLOW_HELD"):
+            c.allow_predecessor({"status": "completed", "conclusion": "failure", "id": 123}, state)
+
 if __name__=='__main__':unittest.main()
