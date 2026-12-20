@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/update_krx_equities_daily.py'
+      - 'scripts/test_krx_openapi_source.py'
       - 'scripts/krx_market_normalization.py'
       - 'scripts/execution_contract.py'
       - 'scripts/export_krx_symbol_csv.py'
@@ -78,8 +79,11 @@ jobs:
           pip install pandas numpy requests finance-datareader pyarrow
 
       # 1) Korean individual-stock PIT panel.
-      # Missing 1995~prior-year files are backfilled once.
-      # The current-year parquet is overwritten on each refresh.
+      # History (1995~prior year) is stored and immutable. The current year is
+      # appended from the official KRX Open API with KRX_AUTH_KEY.
+      - name: Test KRX Open API source
+        run: python -m unittest discover -s scripts -p 'test_krx_openapi_source.py' -v
+
       - name: Update KRX individual-stock panel
         run: python scripts/update_krx_equities_daily.py
 
