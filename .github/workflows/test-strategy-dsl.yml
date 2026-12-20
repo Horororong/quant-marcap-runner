@@ -139,7 +139,10 @@ concurrency:
 jobs:
   test:
     if: ${{ !startsWith(github.ref_name, 'deploy/financial-backfill-v9-') && !contains(github.event.head_commit.message, '[financial-fixed-kit-only]') && !startsWith(github.ref_name, 'deliver/mobile-download-') && !(github.event_name == 'workflow_dispatch' && (inputs.download_existing_kit || inputs.publish_public_download)) }}
-    runs-on: ubuntu-latest
+    # Playwright 1.57.0 (pinned below) refuses chromium on ubuntu-26.04, which
+    # ubuntu-latest moved to in December 2026. Pin the image the browser test was
+    # verified on instead of floating the pinned browser tooling.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
