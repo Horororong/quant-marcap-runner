@@ -61,6 +61,7 @@ jobs:
           timeout -k 5s 30s python -u scripts/test_legacy_document_quality.py
           timeout -k 5s 30s python -u scripts/test_legacy_viewer_sections.py
           timeout -k 5s 30s python -u scripts/test_legacy_viewer_source.py
+          timeout -k 5s 30s python -u scripts/replay_legacy_viewer_sources.py --output-dir "$RUNNER_TEMP/legacy-viewer-source-replay"
           timeout -k 5s 60s python -u scripts/recheck_legacy_primary_audit.py --output-dir "$RUNNER_TEMP/legacy-primary-72-recheck"
           timeout -k 5s 60s python -u docs/audits/viewer-staging46-20261004/test_audit_guards.py
           timeout -k 5s 60s python -u docs/audits/viewer-staging46-20261004/verify_remaining_cells.py --output-dir "$RUNNER_TEMP/legacy-staging-46-audit"
@@ -71,6 +72,14 @@ jobs:
         with:
           name: legacy-primary-72-recheck
           path: ${{ runner.temp }}/legacy-primary-72-recheck
+          if-no-files-found: error
+          retention-days: 90
+      - name: Preserve offline primary viewer replay
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-viewer-source-replay
+          path: ${{ runner.temp }}/legacy-viewer-source-replay
           if-no-files-found: error
           retention-days: 90
       - name: Preserve fixed 46-item independent primary/stored audit
