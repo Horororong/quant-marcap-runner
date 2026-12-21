@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       KRX_AUTH_KEY: ${{ secrets.KRX_AUTH_KEY }}
+      FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
 
     steps:
       - name: Checkout repository
@@ -35,6 +36,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install pandas numpy finance-datareader yfinance xlrd matplotlib requests
           
+      - name: Test FRED source
+        run: |
+          python -m unittest discover -s scripts -p 'test_fred_source.py' -v
+
       - name: Update public market and macro data
         run: |
           python update_public_data.py

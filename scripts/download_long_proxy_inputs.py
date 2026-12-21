@@ -6,6 +6,8 @@ import urllib.request
 
 import pandas as pd
 
+from fred_source import fetch_fred
+
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = ROOT / "data" / "proxy_long" / "raw"
@@ -29,25 +31,20 @@ SHILLER_PAGE_URL = "https://shillerdata.com/"
 
 
 def download_fred_series(series_id: str, output_name: str) -> None:
-    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
-    df = pd.read_csv(url)
-
-    if df.empty:
-        raise RuntimeError(f"FRED download returned no data: {series_id}")
-
-    date_col = df.columns[0]
-    value_col = df.columns[1]
-    df = df.rename(columns={date_col: "Date", value_col: "Value"})
-    df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-    df["Value"] = pd.to_numeric(df["Value"], errors="coerce")
-    df = df.dropna(subset=["Date"])
-    df = df[df["Date"] >= pd.Timestamp(START_DATE)]
-    df = df.sort_values("Date").drop_duplicates("Date")
+    output_path = OUTPUT_DIR / output_name
+    try:
+        df = fetch_fred(series_id, START_DATE).rename(columns={series_id: "Value"})
+    except Exception as exc:
+        # Keep the stored series rather than stopping every downstream backtest.
+        # The warning shows on the run summary so the gap stays visible.
+        if output_path.exists():
+            print(f"::warning::FRED {series_id} not refreshed, kept stored file: {exc}")
+            return
+        raise
 
     if df["Value"].notna().sum() == 0:
         raise RuntimeError(f"No valid numeric observations after {START_DATE}: {series_id}")
 
-    output_path = OUTPUT_DIR / output_name
     df.to_csv(output_path, index=False, encoding="utf-8-sig")
 
     valid = df.loc[df["Value"].notna(), "Date"]
