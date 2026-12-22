@@ -49,3 +49,23 @@ are never dropped silently. Ambiguous gaps carry the registered `options`.
 - The same normalized request text and the same `--data-end` produce the same DSL
   and fingerprint. Relative periods depend on the repository's latest KRX session.
 - Tests: `python scripts/test_strategy_nl_compiler.py` (also run in the Strategy DSL CI workflow).
+
+## Local web screen
+
+```bash
+python scripts/nl_backtest_server.py          # then open http://127.0.0.1:8765
+```
+
+- Type a Korean request, or build one from drop-downs (market, factors with direction,
+  number of stocks, rebalance, years, benchmark). The page shows what was read, every
+  default that was filled in, and clickable options for ambiguous phrases.
+- **백테스트 실행** compiles the request again on the server and runs the ordinary checked
+  runner (`strategy_dsl_runner.py`, automatic preflight, PIT execution, CURRENT report)
+  with one requested-period report over the whole requested window.
+  Results show the canonical `metrics_CURRENT.csv` rows and link to `report_CURRENT.html`.
+  The page computes no metrics itself.
+- Runs are kept under `results/nl_ui/runs/<run_id>/` (ignored by git): the request,
+  the compiled DSL, the runner log and the full run directory.
+- Safety boundaries: listens on 127.0.0.1 only, one backtest at a time, never executes
+  DSL that did not come from the compiler, serves files only from its own run directories.
+- Tests: `python scripts/test_nl_backtest_server.py`.
