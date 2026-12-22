@@ -63,6 +63,7 @@ on:
       - 'scripts/test_krx_technical_factor_adapter.py'
       - 'scripts/test_krx_volatility_factor_adapter.py'
       - 'scripts/strategy_dsl_preflight.py'
+      - 'scripts/test_untradable_execution_policy.py'
       - 'scripts/corporate_action_preflight.py'
       - 'scripts/test_corporate_action_preflight.py'
       - 'docs/CORPORATE_ACTION_PREFLIGHT.md'
@@ -233,6 +234,8 @@ jobs:
         run: python scripts/strategy_dsl_runner.py config/strategies/kr_equity_rank_demo.json --validate-only
       - name: Strategy DSL preflight classification test
         run: python scripts/test_strategy_dsl_preflight.py
+      - name: Opt-in execution-day untradable policy test
+        run: python scripts/test_untradable_execution_policy.py
       - name: Known corporate-action preflight exposure and real modes
         run: python scripts/test_corporate_action_preflight.py
       - name: Strategy DSL benchmark contract test

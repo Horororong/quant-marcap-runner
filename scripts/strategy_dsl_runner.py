@@ -400,6 +400,7 @@ def engine_inputs(spec: StrategySpec, engine) -> tuple[Any, dict[str, Any], Any]
     execution = engine.ExecutionAssumptions(
         execution_lag_sessions=spec.execution.lag_sessions,
         execution_price=spec.execution.price,
+        untradable_policy=spec.execution.untradable_on_execution,
     )
     return cfg, costs, execution
 
@@ -485,6 +486,17 @@ def execute_daily_nav(
         "daily_nav": combined_daily,
         "execution_scenarios": executions,
     }
+
+
+def save_untradable_hold_audit(result: dict[str, Any], out: Path) -> None:
+    """Write execution-day untradable holds (opt-in hold_and_rescale policy only)."""
+    frames = []
+    for scenario, execution in result["execution_scenarios"].items():
+        holds = execution.get("untradable_holds")
+        if isinstance(holds, pd.DataFrame) and not holds.empty:
+            frames.append(holds.assign(scenario=scenario))
+    if frames:
+        pd.concat(frames, ignore_index=True).to_csv(out / "untradable_holds.csv", index=False, encoding="utf-8-sig")
 
 
 def save_cash_exchange_audits(result: dict[str, Any], out: Path) -> None:
@@ -589,6 +601,7 @@ def run_strategy(spec_path: Path, repo_root: Path, output_dir: Path | None = Non
     if isinstance(ca_applied, pd.DataFrame) and not ca_applied.empty:
         ca_applied.to_csv(out / "corporate_actions_applied.csv", index=False, encoding="utf-8-sig")
     save_cash_exchange_audits(result, out)
+    save_untradable_hold_audit(result, out)
     coverage = factor_provider_coverage_audit(panel, spec, repo_root)
     if not coverage.empty:
         coverage.to_csv(out / "factor_provider_coverage.csv", index=False, encoding="utf-8-sig")
