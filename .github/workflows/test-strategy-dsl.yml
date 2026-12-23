@@ -72,6 +72,8 @@ on:
       - 'scripts/test_strategy_dsl_benchmark.py'
       - 'scripts/corporate_action_queue.py'
       - 'scripts/test_corporate_action_queue.py'
+      - 'scripts/collect_corporate_action_filings.py'
+      - 'scripts/test_collect_corporate_action_filings.py'
       - 'scripts/strategy_dsl_aliases.py'
       - 'scripts/test_strategy_dsl_aliases.py'
       - 'scripts/strategy_nl_compiler.py'
@@ -255,6 +257,8 @@ jobs:
         run: python scripts/test_strategy_dsl_benchmark.py
       - name: Corporate-action review queue test
         run: python scripts/test_corporate_action_queue.py
+      - name: Corporate-action DART filing lookup test
+        run: python scripts/test_collect_corporate_action_filings.py
       - name: Decile partition and execution contract test
         run: python scripts/test_strategy_dsl_deciles.py
       - name: Real KRX decile execution E2E

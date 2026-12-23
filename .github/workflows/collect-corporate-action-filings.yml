@@ -1,0 +1,85 @@
+name: Collect DART corporate-action filing evidence
+
+# Stage 2 of docs/CORPORATE_ACTION_DART_PIPELINE.md.
+# Looks up DART disclosure titles for queued price/return mismatches and stores
+# evidence staging only. It never edits config/kr_corporate_actions.csv.
+# Owner-approved daily limit: at most 200 DART calls per run (one run per day),
+# shared key with the financial backfills.
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: History audit start date
+        default: '2000-01-01'
+      end:
+        description: History audit end date
+        default: '2025-12-31'
+      max_requests:
+        description: Maximum DART calls in this run (owner-approved cap is 200)
+        default: '200'
+  schedule:
+    # 14:15 KST daily = 05:15 UTC, after the 13:30 KST recent DART refresh.
+    - cron: '15 5 * * *'
+
+concurrency:
+  group: dart-corporate-action-filings
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DART_API_KEY: ${{ secrets.DART_API_KEY }}
+      CA_START: ${{ inputs.start || '2000-01-01' }}
+      CA_END: ${{ inputs.end || '2025-12-31' }}
+      CA_MAX_REQUESTS: ${{ inputs.max_requests || vars.DART_CA_MAX_REQUESTS || '200' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --require-hashes -r config/sandbox/requirements-cp312-linux-x86_64.lock
+          python -m pip install requests
+
+      - name: Enforce the approved call cap
+        run: |
+          if [ "$CA_MAX_REQUESTS" -gt 200 ] || [ "$CA_MAX_REQUESTS" -lt 1 ]; then
+            echo "max_requests must be between 1 and 200 (owner-approved cap)"; exit 1
+          fi
+
+      - name: Build review queue from the KRX history audit
+        run: |
+          python scripts/krx_history_audit.py --start "$CA_START" --end "$CA_END" --output-dir "$RUNNER_TEMP/audit" > "$RUNNER_TEMP/audit.log"
+          python scripts/corporate_action_queue.py --candidates "$RUNNER_TEMP/audit/history_review_candidates.csv" --output-dir "$RUNNER_TEMP/queue"
+
+      - name: Look up DART filings (capped)
+        run: |
+          python scripts/collect_corporate_action_filings.py \
+            --queue "$RUNNER_TEMP/queue/corporate_action_queue.csv" \
+            --max-requests "$CA_MAX_REQUESTS" \
+            --summary data/corporate_actions/dart_filing_evidence_last_run.json
+
+      - name: Commit evidence staging
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/corporate_actions/dart_filing_evidence.csv data/corporate_actions/dart_filing_evidence_last_run.json
+          if git diff --cached --quiet; then
+            echo "No new corporate-action filing evidence"
+          else
+            git commit -m "Collect DART corporate-action filing evidence"
+            git pull --rebase origin main
+            git push
+          fi
