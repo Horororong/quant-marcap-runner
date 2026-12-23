@@ -28,7 +28,7 @@ from strategy_dsl_runner import (
     factor_provider_coverage_audit,
     load_project_engine,
     required_panel_columns,
-    signal_dates_from_panel,
+    signal_schedule_from_panel,
 )
 
 EXIT_OK = 0
@@ -100,7 +100,8 @@ def preflight_strategy(
         history_coverage = require_session_coverage(panel, spec.period.start, spec.period.end, spec.universe.markets)
         panel["Date"] = pd.to_datetime(panel["Date"]).dt.normalize()
         dates = pd.DatetimeIndex(panel["Date"].dropna().unique()).sort_values()
-        signal_dates = signal_dates_from_panel(panel, spec)
+        executable_signals, skipped_final_signals = signal_schedule_from_panel(panel, spec)
+        signal_dates = sorted(executable_signals + skipped_final_signals)
         provider_coverage = factor_provider_coverage_audit(panel, spec, root)
         benchmark_coverage = benchmark_coverage_audit(root, spec.benchmark, dates)
     except (FileNotFoundError, RuntimeError, OSError) as exc:
@@ -175,6 +176,8 @@ def preflight_strategy(
             "markets": sorted(panel["Market"].astype(str).unique().tolist()),
         },
         "signal_dates": [pd.Timestamp(x).date().isoformat() for x in signal_dates],
+        # Final-window signals whose execution would fall after period.end (never executed).
+        "skipped_final_signal_dates": [pd.Timestamp(x).date().isoformat() for x in skipped_final_signals],
         "factor_sources": list(plan["data_contract"]["factor_sources"]),
         "provider_coverage": coverage_rows,
         "corporate_action_audit": corporate_action_audit,

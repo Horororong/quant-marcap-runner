@@ -188,6 +188,17 @@ Set `"untradable_on_execution": "hold_and_rescale"` to opt in to:
 Every hold is written to `untradable_holds.csv` (date, code, requested weight,
 held gross/net weight, cost scenario). The option changes the strategy
 fingerprint only when it is set to `hold_and_rescale`.
+## Final signal at the end of the window
+
+A selected month's signal is its last KRX session inside `period`. Execution needs
+`lag_sessions` later sessions inside the same window. When the final selected
+month ends on the window's last session, or `period.end` cuts that month short,
+its signal has no execution session inside the window. Execution skips that
+final signal instead of failing; its trades would fall after `period.end`, so it
+cannot change any NAV inside the window. The window is never extended or
+shortened. Preflight still lists every signal in `signal_dates` and reports the
+skipped ones in `skipped_final_signal_dates`; the NAV result carries the same list.
+If no signal is executable, the run fails explicitly.
 
 ## Preflight: capability gap vs data gap
 
