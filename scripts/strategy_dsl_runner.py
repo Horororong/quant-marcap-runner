@@ -183,8 +183,19 @@ def _transform_factor(values: pd.Series, transform: str) -> pd.Series:
     raise ValueError(f"unsupported transform: {transform}")
 
 
-def signal_dates_from_panel(panel: pd.DataFrame, spec: StrategySpec) -> list[pd.Timestamp]:
-    dates = pd.DatetimeIndex(pd.to_datetime(panel["Date"]).dropna().unique()).sort_values()
+def signal_schedule_from_panel(
+    panel: pd.DataFrame, spec: StrategySpec
+) -> tuple[list[pd.Timestamp], list[pd.Timestamp]]:
+    """Return (executable signal dates, unexecutable final signal dates).
+
+    A selected month's signal is its last KRX session inside the requested
+    window. It is executable only when at least ``lag_sessions`` later sessions
+    exist inside the same window. Only the final month(s) can fail this: the
+    final session itself, or a month cut short by ``period.end``. Execution
+    skips such a signal (see ``drop_unexecutable_final_signals``); its trades
+    would fall after ``period.end`` and cannot change any NAV inside the window.
+    """
+    dates = pd.DatetimeIndex(pd.to_datetime(panel["Date"]).dropna().unique()).normalize().sort_values().unique()
     start = pd.Timestamp(spec.period.start).normalize()
     end = pd.Timestamp(spec.period.end).normalize()
     dates = dates[(dates >= start) & (dates <= end)]
@@ -196,7 +207,38 @@ def signal_dates_from_panel(panel: pd.DataFrame, spec: StrategySpec) -> list[pd.
                 out.append(pd.Timestamp(m[-1]).normalize())
     if not out:
         raise RuntimeError("no rebalance signal dates in requested period")
-    return sorted(set(out))
+    out = sorted(set(out))
+    last_executable = len(dates) - 1 - int(spec.execution.lag_sessions)
+    executable = [d for d in out if int(dates.get_loc(d)) <= last_executable]
+    return executable, [d for d in out if d not in set(executable)]
+
+
+def signal_dates_from_panel(panel: pd.DataFrame, spec: StrategySpec) -> list[pd.Timestamp]:
+    """All selected-month signal dates inside the window (unchanged semantics)."""
+    executable, skipped = signal_schedule_from_panel(panel, spec)
+    return sorted(executable + skipped)
+
+
+def drop_unexecutable_final_signals(
+    target_weights: pd.DataFrame, trading_index: pd.Index, lag_sessions: int
+) -> tuple[pd.DataFrame, list[pd.Timestamp]]:
+    """Remove final target rows whose execution session would fall after the window.
+
+    The window is the trading index handed to the execution engine; it is never
+    extended. If no signal remains executable the run fails explicitly.
+    """
+    idx = pd.DatetimeIndex(pd.to_datetime(trading_index)).normalize().sort_values().unique()
+    signals = pd.DatetimeIndex(pd.to_datetime(target_weights.index)).normalize()
+    positions = idx.searchsorted(signals, side="right") + int(lag_sessions) - 1
+    keep = positions < len(idx)
+    skipped = [pd.Timestamp(x) for x in signals[~keep]]
+    if not keep.any():
+        raise RuntimeError(
+            "no executable rebalance signal dates in requested period: every signal needs "
+            f"{lag_sessions} later KRX session(s) inside the window; "
+            f"skipped {[d.date().isoformat() for d in skipped]}"
+        )
+    return target_weights.loc[keep], skipped
 
 
 def score_cross_section(
@@ -451,6 +493,9 @@ def execute_daily_nav(
     combined_daily: pd.DataFrame | None = None
     gross_reference: pd.Series | None = None
     executions: dict[str, Any] = {}
+    target_weights, skipped_signals = drop_unexecutable_final_signals(
+        target_weights, close_prices.index, int(execution_assumptions.execution_lag_sessions)
+    )
 
     for name, cost in cost_scenarios.items():
         exout = engine.simulate_target_weight_portfolio(
@@ -484,6 +529,7 @@ def execute_daily_nav(
     return {
         "daily_nav": combined_daily,
         "execution_scenarios": executions,
+        "skipped_final_signal_dates": [d.date().isoformat() for d in skipped_signals],
     }
 
 
