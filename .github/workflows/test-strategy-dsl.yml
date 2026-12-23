@@ -74,6 +74,8 @@ on:
       - 'scripts/test_corporate_action_queue.py'
       - 'scripts/strategy_dsl_aliases.py'
       - 'scripts/test_strategy_dsl_aliases.py'
+      - 'scripts/strategy_nl_compiler.py'
+      - 'scripts/test_strategy_nl_compiler.py'
       - 'scripts/execution_contract.py'
       - 'scripts/krx_market_normalization.py'
       - 'scripts/repair_krx_market_segments.py'
@@ -233,6 +235,8 @@ jobs:
         run: python scripts/test_verified_autumn_splits.py scripts/krx_market_normalization.py scripts/repair_krx_market_segments.py scripts/update_krx_equities_daily.py scripts/test_krx_market_normalization.py
       - name: Natural-language factor alias test
         run: python scripts/test_strategy_dsl_aliases.py
+      - name: Natural-language request compiler test
+        run: python scripts/test_strategy_nl_compiler.py
       - name: Validate example DSL
         run: python scripts/strategy_dsl_runner.py config/strategies/kr_equity_rank_demo.json --validate-only
       - name: Strategy DSL preflight classification test

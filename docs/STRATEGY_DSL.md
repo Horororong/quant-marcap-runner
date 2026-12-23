@@ -104,6 +104,9 @@ Recommended AI flow:
 
 If the requested strategy uses an unsupported factor or execution rule, the compiler should return an explicit capability gap instead of silently substituting a different strategy.
 
+A deterministic Korean request compiler implements the first step of this flow: see
+[STRATEGY_NL_COMPILER.md](STRATEGY_NL_COMPILER.md).
+
 ## Strict execution input contract
 
 Machine contract `18` adds input-validation contract `1`. `load_strategy_spec()`
