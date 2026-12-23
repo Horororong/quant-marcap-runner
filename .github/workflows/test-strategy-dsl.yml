@@ -76,6 +76,8 @@ on:
       - 'scripts/test_strategy_dsl_aliases.py'
       - 'scripts/strategy_nl_compiler.py'
       - 'scripts/test_strategy_nl_compiler.py'
+      - 'scripts/nl_backtest_server.py'
+      - 'scripts/test_nl_backtest_server.py'
       - 'scripts/execution_contract.py'
       - 'scripts/krx_market_normalization.py'
       - 'scripts/repair_krx_market_segments.py'
@@ -237,6 +239,8 @@ jobs:
         run: python scripts/test_strategy_dsl_aliases.py
       - name: Natural-language request compiler test
         run: python scripts/test_strategy_nl_compiler.py
+      - name: Natural-language backtest web screen test
+        run: python scripts/test_nl_backtest_server.py
       - name: Validate example DSL
         run: python scripts/strategy_dsl_runner.py config/strategies/kr_equity_rank_demo.json --validate-only
       - name: Strategy DSL preflight classification test
