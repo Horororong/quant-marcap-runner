@@ -835,6 +835,31 @@ def apply_trading_costs_to_returns(
 # 1-A. 표준 체결 / 포트폴리오 엔진 (v2-16)
 # =========================================================
 
+UNTRADABLE_POLICIES = ("fail", "hold_and_rescale")
+
+
+def hold_untradable_and_rescale(
+    target: pd.Series,
+    current: pd.Series,
+    tradable: pd.Series,
+    tolerance: float,
+) -> Tuple[pd.Series, pd.Series]:
+    """거래불가 자산은 현재 비중을 유지하고, 거래 가능 목표만 남은 비중으로 비례 조정한다.
+
+    반환: (조정된 목표비중, 유지된 거래불가 자산의 현재 비중).
+    목표 총합 S, 유지 비중 합 H일 때 거래 가능 목표 합을 max(S-H, 0)으로 맞춘다.
+    거래 가능 목표가 없으면 그 몫은 현금으로 남는다.
+    """
+    blocked = ~tradable.reindex(target.index).fillna(False).astype(bool)
+    held = current.reindex(target.index).fillna(0.0).where(blocked, 0.0)
+    tradable_target = target.where(~blocked, 0.0)
+    room = max(float(target.sum()) - float(held.sum()), 0.0)
+    base = float(tradable_target.sum())
+    scale = room / base if base > tolerance else 0.0
+    adjusted = tradable_target * scale + held
+    return adjusted, held[blocked & (held.abs() > tolerance)]
+
+
 @dataclass(frozen=True)
 class ExecutionAssumptions:
     """범용 목표비중 전략의 표준 체결 가정.
@@ -848,8 +873,14 @@ class ExecutionAssumptions:
     allow_short: bool = False
     max_gross_exposure: float = 1.0
     weight_tolerance: float = 1e-10
+    # 체결일 거래불가 자산 처리. "fail"(기본): 비중 변경 시도 시 실행 중단.
+    # "hold_and_rescale"(명시적 선택): 거래불가 자산은 체결일 직전 비중을 그대로 두고,
+    # 거래 가능한 목표 자산만 남은 비중에 맞춰 비례 조정한다. 가격·수익률은 바꾸지 않는다.
+    untradable_policy: str = "fail"
 
     def __post_init__(self) -> None:
+        if self.untradable_policy not in UNTRADABLE_POLICIES:
+            raise ValueError(f"untradable_policy는 {UNTRADABLE_POLICIES} 중 하나여야 합니다.")
         if not isinstance(self.execution_lag_sessions, int) or self.execution_lag_sessions < 1:
             raise ValueError("execution_lag_sessions는 선견편향 방지를 위해 1 이상의 정수여야 합니다.")
         if self.execution_price != "next_close":
@@ -1173,6 +1204,7 @@ def simulate_target_weight_portfolio(
     nav_rows = []
     trade_rows = []
     weight_rows = []
+    untradable_rows = []
     corporate_action_rows = []
 
     for i, dt in enumerate(px.index):
@@ -1284,10 +1316,24 @@ def simulate_target_weight_portfolio(
                     raise RuntimeError("cash-exchanged security cannot be repurchased after entitlement")
             if pending_gross > 0 and float(target.sum()) + pending_gross / gross_nav > 1.0 + ex.weight_tolerance:
                 raise RuntimeError("insufficient settled cash: target weights include unpaid cash receivable")
+            net_target = target
             if mask is not None:
                 changing = ((target - current_w).abs() > ex.weight_tolerance) | ((target - net_w).abs() > ex.weight_tolerance)
                 blocked = changing & (~mask.loc[dt])
-                if blocked.any():
+                if blocked.any() and ex.untradable_policy == "hold_and_rescale":
+                    requested = target
+                    target, held_gross = hold_untradable_and_rescale(requested, current_w, mask.loc[dt], ex.weight_tolerance)
+                    net_target, held_net = hold_untradable_and_rescale(requested, net_w, mask.loc[dt], ex.weight_tolerance)
+                    for code in blocked[blocked].index:
+                        untradable_rows.append({
+                            "Date": dt,
+                            "Code": code,
+                            "requested_weight": float(requested[code]),
+                            "held_gross_weight": float(held_gross.get(code, 0.0)),
+                            "held_net_weight": float(held_net.get(code, 0.0)),
+                            "policy": ex.untradable_policy,
+                        })
+                elif blocked.any():
                     raise RuntimeError(
                         f"체결일에 거래불가 자산의 비중 변경을 시도했습니다: date={dt.date()}, "
                         f"assets={list(blocked[blocked].index)}"
@@ -1295,7 +1341,7 @@ def simulate_target_weight_portfolio(
             diff = target - current_w
             buy_to = float(diff.clip(lower=0.0).sum())
             sell_to = float((-diff.clip(upper=0.0)).sum())
-            net_diff = target - net_w
+            net_diff = net_target - net_w
             net_buy_to = float(net_diff.clip(lower=0).sum())
             net_sell_to = float((-net_diff.clip(upper=0)).sum())
             net_cost_fraction = float(calculate_trading_cost_fraction(
@@ -1303,11 +1349,11 @@ def simulate_target_weight_portfolio(
                 pd.Series([net_sell_to], index=[dt]), costs,
             ).iloc[0])
             net_nav *= 1.0 - net_cost_fraction
-            if pending_net > 0 and float(target.sum()) + pending_net / net_nav > 1.0 + ex.weight_tolerance:
+            if pending_net > 0 and float(net_target.sum()) + pending_net / net_nav > 1.0 + ex.weight_tolerance:
                 raise RuntimeError("insufficient settled cash after costs: net receivable cannot fund trades")
             cost_fraction = net_cost_fraction
             current_w = target
-            net_w = target.copy()
+            net_w = net_target.copy()
             signal_date = next(sig for sig, exdt in schedule.items() if exdt == dt)
 
         if gross_nav <= 0 or net_nav <= 0:
@@ -1354,6 +1400,7 @@ def simulate_target_weight_portfolio(
     daily_nav.attrs["execution_assumptions"] = {
         "execution_lag_sessions": ex.execution_lag_sessions,
         "execution_price": ex.execution_price,
+        "untradable_policy": ex.untradable_policy,
     }
     daily_nav.attrs["cost_assumptions"] = {
         "commission_bps": costs.commission_bps,
@@ -1372,6 +1419,8 @@ def simulate_target_weight_portfolio(
         "cash_entitlements": pd.DataFrame([{k: v for k, v in c.items() if k != "settled"} for c in claims]),
         "cash_payments": pd.DataFrame(payment_rows),
         "net_weights": pd.DataFrame(net_weight_rows).set_index("Date") if net_weight_rows else weights,
+        "untradable_holds": pd.DataFrame(untradable_rows, columns=[
+            "Date", "Code", "requested_weight", "held_gross_weight", "held_net_weight", "policy"]),
         "return_reference_check": {
             "enabled": reference is not None,
             "tolerance_bps": HELD_RETURN_TOLERANCE_BPS,
