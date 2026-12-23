@@ -9,6 +9,10 @@ import pandas as pd
 import requests
 import FinanceDataReader as fdr
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'scripts'))
+from fred_source import fetch_fred  # noqa: E402
+
 ROOT = Path('data')
 DIRS = {
     'indices': ROOT / 'indices',
@@ -181,7 +185,7 @@ def main():
     for name, fred_id in FRED_FX_SERIES.items():
         try:
             print(f'FRED FX {name} <- {fred_id}', flush=True)
-            status.append(save_series('fx', name, fdr.DataReader(f'FRED:{fred_id}', START_MACRO)))
+            status.append(save_series('fx', name, fetch_fred(fred_id, START_MACRO)))
         except Exception as e:
             status.append({'category':'fx','name':name,'rows':0,'start_date':'','end_date':'','status':'ERROR','error':repr(e)})
             traceback.print_exc()
@@ -189,7 +193,7 @@ def main():
     for name, fred_id in FRED_SERIES.items():
         try:
             print(f'FRED {name} <- {fred_id}', flush=True)
-            status.append(save_series('macro', name, fdr.DataReader(f'FRED:{fred_id}', START_MACRO)))
+            status.append(save_series('macro', name, fetch_fred(fred_id, START_MACRO)))
         except Exception as e:
             status.append({'category':'macro','name':name,'rows':0,'start_date':'','end_date':'','status':'ERROR','error':repr(e)})
             traceback.print_exc()
