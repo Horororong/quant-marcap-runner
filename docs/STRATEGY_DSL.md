@@ -166,6 +166,18 @@ now must name a new directory; no previous run is overwritten. Read
 [STRATEGY_DSL_RUN.md](STRATEGY_DSL_RUN.md) for commands, publication paths,
 failure states, compatibility boundaries and tests.
 
+## Final signal at the end of the window
+
+A selected month's signal is its last KRX session inside `period`. Execution needs
+`lag_sessions` later sessions inside the same window. When the final selected
+month ends on the window's last session, or `period.end` cuts that month short,
+its signal has no execution session inside the window. Execution skips that
+final signal instead of failing; its trades would fall after `period.end`, so it
+cannot change any NAV inside the window. The window is never extended or
+shortened. Preflight still lists every signal in `signal_dates` and reports the
+skipped ones in `skipped_final_signal_dates`; the NAV result carries the same list.
+If no signal is executable, the run fails explicitly.
+
 ## Preflight: capability gap vs data gap
 
 Before NAV simulation, use:
