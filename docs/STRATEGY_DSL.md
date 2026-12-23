@@ -169,6 +169,28 @@ now must name a new directory; no previous run is overwritten. Read
 [STRATEGY_DSL_RUN.md](STRATEGY_DSL_RUN.md) for commands, publication paths,
 failure states, compatibility boundaries and tests.
 
+## Untradable assets on the execution day (opt-in)
+
+By default (`"execution": {"untradable_on_execution": "fail"}`, which may be
+omitted) a run stops when a target changes the weight of an asset that cannot
+trade on its execution day (zero volume or missing close). Existing strategies,
+results and fingerprints are unchanged.
+
+Set `"untradable_on_execution": "hold_and_rescale"` to opt in to:
+
+- every untradable asset keeps its pre-trade (drifted) weight: no buy, no sell;
+- tradable target weights are scaled proportionally so that the targets fill the
+  remaining weight `max(S - H, 0)` (S = target total, H = held untradable weight);
+  if no tradable target remains, that weight stays cash;
+- gross and net (after-cost) books are adjusted separately from their own
+  pre-trade weights, so Gross NAV stays identical across cost scenarios;
+- prices and returns are never changed, and the held-return guard still runs.
+  A suspension caused by an unregistered corporate action (for example a split)
+  still stops at that guard when trading resumes.
+
+Every hold is written to `untradable_holds.csv` (date, code, requested weight,
+held gross/net weight, cost scenario). The option changes the strategy
+fingerprint only when it is set to `hold_and_rescale`.
 ## Final signal at the end of the window
 
 A selected month's signal is its last KRX session inside `period`. Execution needs

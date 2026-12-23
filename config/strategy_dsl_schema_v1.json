@@ -86,6 +86,13 @@
           "enum": [
             "next_close"
           ]
+        },
+        "untradable_on_execution": {
+          "default": "fail",
+          "enum": [
+            "fail",
+            "hold_and_rescale"
+          ]
         }
       },
       "required": [

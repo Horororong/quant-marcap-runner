@@ -49,6 +49,8 @@ SUPPORTED_PORTFOLIO_SELECTIONS = {"top_n", "deciles"}
 SUPPORTED_REBALANCE_FREQUENCIES = {"months"}
 SUPPORTED_TRADING_DAY_RULES = {"last"}
 SUPPORTED_EXECUTION_PRICES = {"next_close"}
+# Opt-in handling of a target asset that cannot trade on its execution day.
+UNTRADABLE_ON_EXECUTION_POLICIES = ("fail", "hold_and_rescale")
 SUPPORTED_BENCHMARK_SOURCES = {"index"}
 SUPPORTED_BENCHMARK_SYMBOLS = {"KOSPI", "KOSDAQ", "KOSPI200", "KOSDAQ150"}
 
@@ -228,6 +230,7 @@ def build_strategy_json_schema() -> dict:
                 "properties": {
                     "lag_sessions": {"type": "integer", "minimum": 1},
                     "price": {"enum": sorted(SUPPORTED_EXECUTION_PRICES)},
+                    "untradable_on_execution": {"enum": list(UNTRADABLE_ON_EXECUTION_POLICIES), "default": "fail"},
                 },
             },
             "cost_scenarios": {
@@ -482,14 +485,18 @@ class RebalanceSpec:
 class ExecutionSpec:
     lag_sessions: int = 1
     price: str = "next_close"
+    untradable_on_execution: str = "fail"
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "ExecutionSpec":
-        obj = cls(lag_sessions=int(raw.get("lag_sessions", 1)), price=str(raw.get("price", "next_close")).lower())
+        obj = cls(lag_sessions=int(raw.get("lag_sessions", 1)), price=str(raw.get("price", "next_close")).lower(),
+                  untradable_on_execution=str(raw.get("untradable_on_execution", "fail")))
         if obj.lag_sessions < 1:
             raise ValueError("execution.lag_sessions must be >= 1")
         if obj.price not in SUPPORTED_EXECUTION_PRICES:
             raise ValueError(f"unsupported execution price: {obj.price}")
+        if obj.untradable_on_execution not in UNTRADABLE_ON_EXECUTION_POLICIES:
+            raise ValueError(f"unsupported execution.untradable_on_execution: {obj.untradable_on_execution}")
         return obj
 
 
@@ -630,6 +637,9 @@ class StrategySpec:
         # Retain normalized JSON/fingerprints of existing top-N strategies.
         if self.portfolio.selection == "top_n":
             out["portfolio"].pop("selection")
+        # The default policy is omitted so existing strategy fingerprints are unchanged.
+        if self.execution.untradable_on_execution == "fail":
+            out["execution"].pop("untradable_on_execution")
         out["cost_scenarios"] = {k: asdict(v) for k, v in self.cost_scenarios.items()}
         return out
 
