@@ -63,6 +63,7 @@ on:
       - 'scripts/test_krx_technical_factor_adapter.py'
       - 'scripts/test_krx_volatility_factor_adapter.py'
       - 'scripts/strategy_dsl_preflight.py'
+      - 'scripts/test_untradable_execution_policy.py'
       - 'scripts/test_final_signal_window.py'
       - 'scripts/corporate_action_preflight.py'
       - 'scripts/test_corporate_action_preflight.py'
@@ -75,6 +76,8 @@ on:
       - 'scripts/test_collect_corporate_action_filings.py'
       - 'scripts/strategy_dsl_aliases.py'
       - 'scripts/test_strategy_dsl_aliases.py'
+      - 'scripts/strategy_nl_compiler.py'
+      - 'scripts/test_strategy_nl_compiler.py'
       - 'scripts/execution_contract.py'
       - 'scripts/krx_market_normalization.py'
       - 'scripts/repair_krx_market_segments.py'
@@ -234,10 +237,14 @@ jobs:
         run: python scripts/test_verified_autumn_splits.py scripts/krx_market_normalization.py scripts/repair_krx_market_segments.py scripts/update_krx_equities_daily.py scripts/test_krx_market_normalization.py
       - name: Natural-language factor alias test
         run: python scripts/test_strategy_dsl_aliases.py
+      - name: Natural-language request compiler test
+        run: python scripts/test_strategy_nl_compiler.py
       - name: Validate example DSL
         run: python scripts/strategy_dsl_runner.py config/strategies/kr_equity_rank_demo.json --validate-only
       - name: Strategy DSL preflight classification test
         run: python scripts/test_strategy_dsl_preflight.py
+      - name: Opt-in execution-day untradable policy test
+        run: python scripts/test_untradable_execution_policy.py
       - name: Final rebalance signal window test
         run: python scripts/test_final_signal_window.py
       - name: Known corporate-action preflight exposure and real modes

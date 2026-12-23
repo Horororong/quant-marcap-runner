@@ -114,6 +114,15 @@ def build_capabilities() -> dict:
             "held_return_reference": "mandatory in public DSL runners: decimal ChangesRatio/100 checked before NAV and before execution-day rebalance",
             "held_return_tolerance_bps": HELD_RETURN_TOLERANCE_BPS,
             "held_return_failure_policy": "fail on missing/non-finite reference or inconsistent effective held return; never substitute reference for NAV return",
+            "untradable_on_execution": {
+                "field": "execution.untradable_on_execution",
+                "default": "fail",
+                "policies": {
+                    "fail": "abort when a target changes the weight of an asset that cannot trade on the execution day",
+                    "hold_and_rescale": "opt-in: keep each untradable asset at its pre-trade weight (separately for gross and net books); scale tradable targets to the remaining target weight; leftover stays cash; audited in untradable_holds.csv",
+                },
+                "fingerprint": "omitted from canonical JSON when fail, so existing strategies keep their fingerprints",
+            },
         },
         "preflight": {
             "history_coverage": "exact XKRX sessions for each requested market; does not certify security-level or corporate-action completeness",

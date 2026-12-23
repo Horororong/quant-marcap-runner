@@ -163,7 +163,16 @@
     "held_return_reference": "mandatory in public DSL runners: decimal ChangesRatio/100 checked before NAV and before execution-day rebalance",
     "held_return_tolerance_bps": 1.0,
     "lookahead_prevention": "signal-date information cannot be executed before a later trading session",
-    "minimum_lag_sessions": 1
+    "minimum_lag_sessions": 1,
+    "untradable_on_execution": {
+      "default": "fail",
+      "field": "execution.untradable_on_execution",
+      "fingerprint": "omitted from canonical JSON when fail, so existing strategies keep their fingerprints",
+      "policies": {
+        "fail": "abort when a target changes the weight of an asset that cannot trade on the execution day",
+        "hold_and_rescale": "opt-in: keep each untradable asset at its pre-trade weight (separately for gross and net books); scale tradable targets to the remaining target weight; leftover stays cash; audited in untradable_holds.csv"
+      }
+    }
   },
   "execution_engine_version": "v2-16-exec-3",
   "execution_prices": [

@@ -24,6 +24,7 @@ from strategy_dsl_runner import (
     engine_inputs,
     execute_daily_nav,
     save_cash_exchange_audits,
+    save_untradable_hold_audit,
     factor_provider_coverage_audit,
     load_benchmark_nav,
     load_project_engine,
@@ -194,6 +195,7 @@ def run_decile_strategy(
         bucket_dir = out / label
         bucket_dir.mkdir(exist_ok=True)
         save_cash_exchange_audits(execution_result, bucket_dir)
+        save_untradable_hold_audit(execution_result, bucket_dir)
         reference_summary, reference_checks = save_return_reference_audit(execution_result, bucket_dir)
         reference_summaries[label] = reference_summary
         reference_rows.append(reference_checks.assign(decile=label))
