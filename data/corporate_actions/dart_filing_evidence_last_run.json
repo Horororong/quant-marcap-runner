@@ -3,12 +3,12 @@
   "requests_used": 200,
   "max_requests": 200,
   "stop_reason": "daily_request_cap",
-  "rows_added": 213,
+  "rows_added": 197,
   "status_counts": {
-    "found": 144,
-    "no_corp_code": 13,
-    "no_matching_filing": 56
+    "found": 129,
+    "no_corp_code": 1,
+    "no_matching_filing": 67
   },
-  "pending_after": 7538,
+  "pending_after": 7341,
   "policy": "evidence staging only; registry, prices and NAV unchanged; API key never stored"
 }
